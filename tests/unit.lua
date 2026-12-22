@@ -202,6 +202,27 @@ suite("conflicts", function()
   check("after the last one it starts again", vim.api.nvim_win_get_cursor(0)[1], 2)
 end)
 
+-- During the installation only lua/ide/check.lua downloads: a second download at the same time leaves parsers unfinished.
+suite("installation", function()
+  local function options(name, setup)
+    vim.env.IDE_SETUP = setup
+    local opts = { ensure_installed = { "one", "two" }, automatic_installation = true }
+    for _, spec in ipairs(dofile(here .. "/nvim/lua/plugins/setup.lua")) do
+      if spec[1] == name and type(spec.opts) == "function" then spec.opts(nil, opts) end
+    end
+    vim.env.IDE_SETUP = nil
+    return opts
+  end
+  local parsers, tools, debuggers = "nvim-treesitter/nvim-treesitter", "mason-org/mason.nvim", "jay-babu/mason-nvim-dap.nvim"
+  check("no other parser download", options(parsers, "1").ensure_installed, {})
+  check("the parsers to install are kept", options(parsers, "1").setup_parsers, { "one", "two" })
+  check("no other tool download", options(tools, "1").ensure_installed, {})
+  check("no other debugger download", options(debuggers, "1").automatic_installation, false)
+  check("parsers in everyday use", options(parsers).ensure_installed, { "one", "two" })
+  check("tools in everyday use", options(tools).ensure_installed, { "one", "two" })
+  check("debuggers in everyday use", options(debuggers).automatic_installation, true)
+end)
+
 suite("markdown", function()
   local render = require("ide.markdown_render").render
   local source = { "# Title", "", "Text with **bold** and a [link](https://example.org).", "", "- [x] done", "- [ ] to do", "", "| A | B |", "|---|---|", "| one | two |", "", "```lua", "local x = 1", "```", "", "> quote", "", "## Second part" }

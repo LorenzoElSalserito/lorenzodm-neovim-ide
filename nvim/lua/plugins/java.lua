@@ -1,9 +1,15 @@
--- jdtls 1.64+ gira solo su Java 25. Se il Java predefinito è più vecchio installa quello dedicato:
---   mise install java@temurin-25
--- In alternativa indica la sua cartella nella variabile JDTLS_JAVA_HOME.
--- I progetti continuano a compilare con il JDK 21.
+-- jdtls 1.64+ gira solo su Java 25. Se il Java predefinito è più vecchio si usa quello aggiunto dallo script di
+-- installazione: con mise su Linux, con Scoop su Windows, con Homebrew su macOS.
+-- In alternativa indica la sua cartella nella variabile JDTLS_JAVA_HOME. I progetti usano sempre il loro Java.
 local function server_java()
   local home = vim.env.JDTLS_JAVA_HOME
+  if not home and vim.fn.has("win32") == 1 then
+    local folder = vim.fs.joinpath(vim.env.SCOOP or vim.fn.expand("~/scoop"), "apps", "temurin25-jdk", "current")
+    home = vim.fn.isdirectory(folder) == 1 and folder or nil
+  elseif not home and vim.fn.has("mac") == 1 then
+    local found = vim.system({ "/usr/libexec/java_home", "-v", "25" }, { text = true }):wait()
+    home = found.code == 0 and vim.trim(found.stdout) or nil
+  end
   if not home and vim.fn.executable("mise") == 1 then
     local found = vim.system({ "mise", "where", "java@temurin-25" }, { text = true }):wait()
     home = found.code == 0 and vim.trim(found.stdout) or nil

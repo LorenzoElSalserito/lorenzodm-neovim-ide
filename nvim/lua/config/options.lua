@@ -14,6 +14,8 @@ vim.opt.splitright = true
 vim.opt.splitbelow = true
 vim.opt.wrap = false
 vim.opt.confirm = true
+-- Su Windows tree-sitter cerca il compilatore di Visual Studio: se non c'è, usa gcc.
+if vim.fn.has("win32") == 1 and not vim.env.CC and vim.fn.executable("cl") == 0 and vim.fn.executable("gcc") == 1 then vim.env.CC = "gcc" end
 vim.g.lazyvim_php_lsp = "phpactor"
 vim.g.lazyvim_python_lsp = "pyright"
 

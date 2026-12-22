@@ -4,8 +4,15 @@ local servers = { gopls = "go", jdtls = "java", phpactor = "php", intelephense =
 return {
   -- Il CSS dentro le pagine HTML e nei file .css.
   { "nvim-treesitter/nvim-treesitter", opts = { ensure_installed = { "css" } } },
+  -- Durante l'installazione parser e strumenti si scaricano da un solo punto, lua/ide/check.lua, con le versioni fissate.
+  -- Se LazyVim scaricasse i parser nello stesso momento, sui computer lenti quelli più pesanti resterebbero a metà.
   {
-    -- Durante l'installazione gli strumenti si scaricano da un solo punto, lua/ide/check.lua, con le versioni fissate.
+    "nvim-treesitter/nvim-treesitter",
+    opts = function(_, opts)
+      if vim.env.IDE_SETUP then opts.setup_parsers, opts.ensure_installed = opts.ensure_installed, {} end
+    end,
+  },
+  {
     "jay-babu/mason-nvim-dap.nvim",
     opts = function(_, opts) opts.automatic_installation = opts.automatic_installation and not vim.env.IDE_SETUP end,
   },

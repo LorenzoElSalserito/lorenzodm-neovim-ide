@@ -141,7 +141,7 @@ write("app/conflict.txt", "before\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> 
 write("app/keys.txt", "one\ntwo\nthree")
 write("projects/.keep", "")
 
-local tests, order = {}, { "start", "menu", "panels", "keys", "settings", "markdown", "file", "conflict", "git", "run", "language", "session" }
+local tests, order = {}, { "start", "menu", "panels", "keys", "settings", "markdown", "file", "conflict", "git", "run", "debug", "language", "java", "session" }
 
 function tests.start()
   local editor = open("app", "hello.js")
@@ -299,6 +299,28 @@ function tests.language()
     check("reports a mistake", editor:wait([[return #vim.diagnostic.get(0, { severity = 1 }) > 0]], 30000))
     editor:lua([[vim.cmd("edit!")]])
   end
+  editor:close()
+end
+
+function tests.java()
+  if vim.fn.executable("java") == 0 then return check("skipped: Java is not installed", true) end
+  write("java/Main.java", 'public class Main {\n    public static void main(String[] args) {\n        int number = "text";\n    }\n}')
+  local editor = open("java", "Main.java")
+  check("Java server", editor:wait([[local c = vim.lsp.get_clients({ bufnr = 0, name = "jdtls" })[1] return c ~= nil and c.initialized]], 90000))
+  check("reports a mistake", editor:wait([[return #vim.diagnostic.get(0, { severity = 1 }) > 0]], 90000))
+  editor:close()
+end
+
+function tests.debug()
+  write("python/program.py", "def add(a, b):\n    total = a + b\n    return total\n\n\nvalue = add(1, 2)\nprint(value)")
+  local editor = open("python", "program.py")
+  editor:lua([[vim.api.nvim_win_set_cursor(0, { 2, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  local line = [[local session = require("dap").session() local frame = session and session.current_frame return frame and frame.line == %d]]
+  check("stops on the breakpoint", editor:wait(line:format(2), 40000))
+  editor:keys("<F8>")
+  check("F8 goes to the next line", editor:wait(line:format(3), 10000))
+  editor:keys("<F9>")
+  check("F9 runs to the end", editor:wait([[return require("dap").session() == nil]], 15000))
   editor:close()
 end
 

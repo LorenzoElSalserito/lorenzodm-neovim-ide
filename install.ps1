@@ -32,10 +32,17 @@ function Test-Tool($name) { [bool](Get-Command $name -ErrorAction SilentlyContin
 function Write-Step($text) { Write-Host "`n== $text" }
 function Add-Problem($text) { $problems.Add($text); Write-Host "   WARNING: $text" }
 
+# Scoop and Git write normal messages to the error stream: they must not stop the script.
+function Invoke-Scoop {
+    $ErrorActionPreference = 'Continue'
+    scoop @args
+}
+
 function Install-Scoop {
     if (Test-Tool scoop) { return }
     if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
-        Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+        # Windows saves the setting, then complains because this script was started with a different one.
+        try { Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force } catch [System.Security.SecurityException] { }
     }
     $script = Join-Path $env:TEMP 'install-scoop.ps1'
     Invoke-RestMethod 'https://get.scoop.sh' -OutFile $script
@@ -55,18 +62,28 @@ function Install-Programs {
         $programs += @(@('go', 'go'), @('java', 'java/temurin25-jdk'), @('mvn', 'maven'), @('cargo', 'rustup'), @('php', 'php'), @('composer', 'composer'))
     }
     # Scoop needs Git to add the other buckets.
-    if (-not (Test-Tool git)) { scoop install git }
-    foreach ($bucket in 'extras', 'nerd-fonts', 'java') { scoop bucket add $bucket *> $null }
+    if (-not (Test-Tool git)) { Invoke-Scoop install git }
+    foreach ($bucket in 'extras', 'nerd-fonts', 'java') { Invoke-Scoop bucket add $bucket }
     foreach ($program in $programs) {
         # Windows has a fake python that opens the Store: it does not count.
         $found = Get-Command $program[0] -ErrorAction SilentlyContinue
         if ($found -and $found.Source -notlike '*\WindowsApps\*') { continue }
         Write-Host "   $($program[1])"
-        try { scoop install $program[1] } catch { Write-Host "   $_" }
+        try { Invoke-Scoop install $program[1] } catch { Write-Host "   $_" }
         if (-not (Test-Tool $program[0])) { Add-Problem "$($program[1]) was not installed" }
     }
     if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) {
-        try { scoop install nerd-fonts/JetBrainsMono-NF } catch { Add-Problem 'JetBrainsMono Nerd Font was not installed' }
+        try { Invoke-Scoop install nerd-fonts/JetBrainsMono-NF } catch { Write-Host "   $_" }
+        if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) { Add-Problem 'JetBrainsMono Nerd Font was not installed' }
+    }
+    # The Java language server needs Java 25. If there is an older Java, this one is added for the editor and JAVA_HOME does not change.
+    $java = Get-Command java -ErrorAction SilentlyContinue
+    if (-not $Minimal -and $java -and $java.Version.Major -lt 25 -and -not (Test-Path "$HOME\scoop\apps\temurin25-jdk")) {
+        $userHome, $processHome = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'User'), $env:JAVA_HOME
+        try { Invoke-Scoop install java/temurin25-jdk } catch { Write-Host "   $_" }
+        [Environment]::SetEnvironmentVariable('JAVA_HOME', $userHome, 'User')
+        $env:JAVA_HOME = $processHome
+        if (-not (Test-Path "$HOME\scoop\apps\temurin25-jdk")) { Add-Problem 'Java 25 was not installed: only Java projects need it' }
     }
     if (-not $Minimal -and (Test-Tool rustup)) { rustup component add rust-analyzer rust-src }
     $node = @(@('tsx', 'tsx'), @('prettier', 'prettier')) | Where-Object { -not (Test-Tool $_[0]) } | ForEach-Object { $_[1] }

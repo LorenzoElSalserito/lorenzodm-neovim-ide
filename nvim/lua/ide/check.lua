@@ -47,7 +47,17 @@ local function font()
   return output({ "fc-list", ":", "family" }):find("JetBrainsMono Nerd Font", 1, true) ~= nil
 end
 
-local function parsers() return require("lazyvim.util").opts("nvim-treesitter").ensure_installed or {} end
+local function parsers()
+  local opts = require("lazyvim.util").opts("nvim-treesitter")
+  return opts.setup_parsers or opts.ensure_installed or {}
+end
+-- Si guarda anche nella cartella dei parser: se nasce durante l'installazione, Neovim la vede solo al prossimo avvio.
+local function absent_parsers(wanted)
+  local folder = vim.fs.joinpath(vim.fn.stdpath("data"), "site", "parser")
+  return vim.tbl_filter(function(language)
+    return not vim.uv.fs_stat(vim.fs.joinpath(folder, language .. ".so")) and #vim.api.nvim_get_runtime_file("parser/" .. language .. ".*", false) == 0
+  end, wanted)
+end
 local function package_dir(name) return vim.fs.joinpath(vim.fn.stdpath("data"), "mason", "packages", name) end
 
 -- Un elemento { livello, testo, rimedio } per ogni controllo. Livelli: ok, warn, error.
@@ -79,7 +89,7 @@ function M.results()
   need(#absent == 0, ("Plugins: %d of %d"):format(total - #absent, total), "Missing: " .. table.concat(absent, ", ") .. ". Run :Lazy restore")
 
   local wanted = parsers()
-  absent = vim.tbl_filter(function(language) return #vim.api.nvim_get_runtime_file("parser/" .. language .. ".*", false) == 0 end, wanted)
+  absent = absent_parsers(wanted)
   need(#absent == 0, ("Syntax parsers: %d of %d"):format(#wanted - #absent, #wanted), "Missing: " .. table.concat(absent, ", ") .. ". Run :TSInstall with these names")
 
   for _, item in ipairs({ { "Java", "java" }, { "Maven", "mvn" }, { "Go", "go" }, { "Rust", "cargo" }, { "PHP", "php" }, { "Composer", "composer" } }) do
@@ -128,6 +138,33 @@ local function install(package, tool, done)
   try({ version = tool.version }, function() try({}, function() done(false) end) end)
 end
 
+-- Scarica e compila i parser. Quelli che non riescono si riprovano, poi si stampa il motivo. Restituisce i mancanti.
+local function install_parsers(wanted)
+  local reasons, logger = {}, require("nvim-treesitter.log").Logger
+  local original = logger.error
+  logger.error = function(self, message, ...)
+    local text = original(self, message, ...)
+    reasons[(self.ctx or ""):gsub("^install/", "")] = vim.trim(text)
+    return text
+  end
+  local absent, general = wanted, nil
+  for attempt = 1, 3 do
+    if attempt > 1 then
+      say(("   Trying again: %s"):format(table.concat(absent, ", ")))
+      vim.wait(2000)
+    end
+    local ok, err = pcall(function() require("nvim-treesitter").install(absent, { summary = false, force = attempt > 1 }):wait(900000) end)
+    general = not ok and tostring(err) or nil
+    absent = absent_parsers(wanted)
+    if #absent == 0 then break end
+  end
+  logger.error = original
+  for _, language in ipairs(absent) do
+    say(("   %s FAILED: %s"):format(language, reasons[language] or general or "unknown reason"))
+  end
+  return absent
+end
+
 -- Scarica parser e strumenti dei linguaggi. Esce con 1 se qualcosa non si scarica.
 --   IDE_SETUP=1 nvim --headless -c "lua require('ide.check').provision()"
 -- IDE_SETUP evita che LazyVim avvii per conto suo gli stessi scaricamenti (lua/plugins/setup.lua).
@@ -135,7 +172,7 @@ function M.provision()
   require("lazy").load({ plugins = { "nvim-treesitter", "mason.nvim" } })
   local wanted = parsers()
   say(("   Syntax parsers: %d"):format(#wanted))
-  pcall(function() require("nvim-treesitter").install(wanted, { summary = false }):wait(900000) end)
+  local absent = install_parsers(wanted)
 
   local registry, ready = require("mason-registry"), false
   registry.refresh(function() ready = true end)
@@ -166,8 +203,8 @@ function M.provision()
   end
   next_one()
   vim.wait(2400000, function() return done == #pending end, 200)
-  if #failed > 0 or done < #pending then
-    say("   Not installed: " .. table.concat(failed, ", "))
+  if #failed > 0 or #absent > 0 or done < #pending then
+    say("   Not installed: " .. table.concat(vim.list_extend(failed, absent), ", "))
     vim.cmd("cquit 1")
   end
   vim.cmd("qall!")

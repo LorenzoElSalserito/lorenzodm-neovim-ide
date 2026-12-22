@@ -21,9 +21,12 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install
         run: bash install.sh
+      # The tests also run after a failed installation: one run tells everything that is wrong.
       - name: Unit tests
+        if: ${{ !cancelled() }}
         run: bash tests/run.sh unit
       - name: End-to-end tests
+        if: ${{ !cancelled() }}
         run: bash tests/run.sh e2e --installed
   windows:
     runs-on: windows-latest
@@ -35,10 +38,12 @@ jobs:
         shell: cmd
       # A new step does not see the PATH changed by Scoop.
       - name: Unit tests
+        if: ${{ !cancelled() }}
         run: |
           $env:PATH = "$HOME\scoop\shims;$HOME\scoop\apps\nodejs-lts\current\bin;$HOME\scoop\apps\nodejs-lts\current;$env:PATH"
           nvim -l tests/unit.lua
       - name: End-to-end tests
+        if: ${{ !cancelled() }}
         run: |
           $env:PATH = "$HOME\scoop\shims;$HOME\scoop\apps\nodejs-lts\current\bin;$HOME\scoop\apps\nodejs-lts\current;$env:PATH"
           nvim -l tests/e2e.lua --installed
