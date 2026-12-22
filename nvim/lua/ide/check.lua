@@ -1,0 +1,176 @@
+-- Installazione: scarica parser e strumenti dei linguaggi, poi controlla che ci sia tutto.
+-- Lo usano gli script di installazione, :checkhealth ide e il menu Help.
+-- Le versioni degli strumenti sono in tools-lock.json, le stesse su ogni computer, come lazy-lock.json per i plugin.
+local M = {}
+local windows, mac = vim.fn.has("win32") == 1, vim.fn.has("mac") == 1
+
+local function has(...)
+  for _, name in ipairs({ ... }) do
+    if vim.fn.executable(name) == 1 then return true end
+  end
+  return false
+end
+
+-- Vero se c'è il programma di cui uno strumento ha bisogno: node, python, go, java o php.
+function M.runtime(name)
+  if name == "python" then return has("python3", "python") end
+  return name == nil or has(name)
+end
+
+-- Strumenti con la loro versione: { nome = { version, needs, files } }.
+-- files sostituisce gli indirizzi del catalogo di Mason: serve quando quelli puntano a versioni provvisorie, che spariscono.
+function M.tools()
+  local file = vim.fs.joinpath(vim.fn.stdpath("config"), "tools-lock.json")
+  return vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
+end
+
+-- Strumenti utilizzabili su questo computer, in ordine alfabetico.
+function M.usable()
+  local tools = M.tools()
+  local names = vim.tbl_filter(function(name) return M.runtime(tools[name].needs) end, vim.tbl_keys(tools))
+  table.sort(names)
+  return names, tools
+end
+
+local function output(cmd)
+  local ok, result = pcall(function() return vim.system(cmd, { text = true }):wait(15000) end)
+  return ok and result.code == 0 and (result.stdout or "") or ""
+end
+
+local function font()
+  if windows then
+    local key = [[\Software\Microsoft\Windows NT\CurrentVersion\Fonts]]
+    return (output({ "reg", "query", "HKCU" .. key }) .. output({ "reg", "query", "HKLM" .. key })):find("JetBrainsMono", 1, true) ~= nil
+  elseif mac then
+    return #vim.fn.glob("~/Library/Fonts/JetBrainsMono*Nerd*", true, true) + #vim.fn.glob("/Library/Fonts/JetBrainsMono*Nerd*", true, true) > 0
+  end
+  return output({ "fc-list", ":", "family" }):find("JetBrainsMono Nerd Font", 1, true) ~= nil
+end
+
+local function parsers() return require("lazyvim.util").opts("nvim-treesitter").ensure_installed or {} end
+local function package_dir(name) return vim.fs.joinpath(vim.fn.stdpath("data"), "mason", "packages", name) end
+
+-- Un elemento { livello, testo, rimedio } per ogni controllo. Livelli: ok, warn, error.
+function M.results()
+  local list = {}
+  local function need(ok, text, fix, level) list[#list + 1] = { ok and "ok" or level or "error", text, not ok and fix or nil } end
+  local again = "Run the installer again"
+
+  need(vim.fn.has("nvim-0.12") == 1, "Neovim " .. tostring(vim.version()), "Version 0.12 or later is required")
+  for _, item in ipairs({
+    { "Git", "git" }, { "GitHub CLI", "gh" }, { "ripgrep", "rg" }, { "fd", "fd", "fdfind" }, { "fzf", "fzf" }, { "LazyGit", "lazygit" },
+    { "Node.js", "node" }, { "Python", "python3", "python" }, { "tree-sitter", "tree-sitter" }, { "C compiler", "cc", "gcc", "clang", "cl", "zig" },
+    { "CMake", "cmake" }, { "just", "just" }, { "SQLite", "sqlite3" }, { "tsx", "tsx" }, { "prettier", "prettier" },
+  }) do
+    need(has(unpack(item, 2)), item[1], "Not found. " .. again)
+  end
+  need(has("neovide") or vim.fn.isdirectory("/Applications/Neovide.app") == 1, "Neovide", "Not found. " .. again)
+  need(font(), "JetBrainsMono Nerd Font", "The icons need this font. " .. again)
+  if not windows and not mac then
+    need(has("xclip", "xsel", "wl-copy"), "Clipboard", "Install xclip or wl-clipboard")
+    need(vim.env.XDG_SESSION_TYPE == "wayland" or has("wmctrl"), "wmctrl", "Needed to open the window maximized", "warn")
+  end
+
+  local absent, total = {}, 0
+  for name, plugin in pairs(require("lazy.core.config").plugins) do
+    total = total + 1
+    if not plugin._.installed then absent[#absent + 1] = name end
+  end
+  need(#absent == 0, ("Plugins: %d of %d"):format(total - #absent, total), "Missing: " .. table.concat(absent, ", ") .. ". Run :Lazy restore")
+
+  local wanted = parsers()
+  absent = vim.tbl_filter(function(language) return #vim.api.nvim_get_runtime_file("parser/" .. language .. ".*", false) == 0 end, wanted)
+  need(#absent == 0, ("Syntax parsers: %d of %d"):format(#wanted - #absent, #wanted), "Missing: " .. table.concat(absent, ", ") .. ". Run :TSInstall with these names")
+
+  for _, item in ipairs({ { "Java", "java" }, { "Maven", "mvn" }, { "Go", "go" }, { "Rust", "cargo" }, { "PHP", "php" }, { "Composer", "composer" } }) do
+    need(has(item[2]), item[1], "Install it only if you use this language", "warn")
+  end
+  if has("cargo") then need(output({ "rust-analyzer", "--version" }) ~= "", "rust-analyzer", "Run: rustup component add rust-analyzer", "warn") end
+
+  local names = M.usable()
+  absent = vim.tbl_filter(function(name) return not vim.uv.fs_stat(package_dir(name)) end, names)
+  need(#absent == 0, ("Language tools: %d of %d"):format(#names - #absent, #names), "Missing: " .. table.concat(absent, ", ") .. ". Open Tools, Language Tools")
+  return list
+end
+
+local function say(text)
+  io.stdout:write(text .. "\n")
+  io.stdout:flush()
+end
+
+-- Stampa l'esito ed esce con 1 se manca qualcosa di necessario.
+--   nvim --headless -c "lua require('ide.check').console()"
+function M.console()
+  local ok, results = pcall(M.results)
+  if not ok then
+    say("ERROR " .. tostring(results))
+    vim.cmd("cquit 1")
+  end
+  local failed = false
+  for _, item in ipairs(results) do
+    failed = failed or item[1] == "error"
+    say(("   %-5s %s%s"):format(item[1]:upper(), item[2], item[3] and ". " .. item[3] or ""))
+  end
+  vim.cmd(failed and "cquit 1" or "qall!")
+end
+
+-- Installa uno strumento e chiama done(esito). Se la versione provata non si scarica più, prende l'ultima.
+local function install(package, tool, done)
+  for _, download in ipairs(tool.files and package.spec.source.download or {}) do
+    download.files = vim.tbl_extend("force", download.files, tool.files)
+  end
+  local function try(options, failed)
+    local ok = pcall(package.install, package, options, vim.schedule_wrap(function(success)
+      if success then done(true, options.version == nil) else failed() end
+    end))
+    if not ok then failed() end
+  end
+  try({ version = tool.version }, function() try({}, function() done(false) end) end)
+end
+
+-- Scarica parser e strumenti dei linguaggi. Esce con 1 se qualcosa non si scarica.
+--   IDE_SETUP=1 nvim --headless -c "lua require('ide.check').provision()"
+-- IDE_SETUP evita che LazyVim avvii per conto suo gli stessi scaricamenti (lua/plugins/setup.lua).
+function M.provision()
+  require("lazy").load({ plugins = { "nvim-treesitter", "mason.nvim" } })
+  local wanted = parsers()
+  say(("   Syntax parsers: %d"):format(#wanted))
+  pcall(function() require("nvim-treesitter").install(wanted, { summary = false }):wait(900000) end)
+
+  local registry, ready = require("mason-registry"), false
+  registry.refresh(function() ready = true end)
+  vim.wait(120000, function() return ready end, 100)
+  local names, tools = M.usable()
+  local pending, failed = {}, {}
+  for _, name in ipairs(names) do
+    local found, package = pcall(registry.get_package, name)
+    if not found then failed[#failed + 1] = name
+    elseif not package:is_installed() or package:get_installed_version() ~= tools[name].version then pending[#pending + 1] = { name, package } end
+  end
+  say(("   Language tools: %d to download"):format(#pending))
+
+  -- Quattro alla volta: di più satura la rete e la memoria dei computer piccoli.
+  local running, index, done = 0, 0, 0
+  local function next_one()
+    while running < 4 and index < #pending do
+      index = index + 1
+      running = running + 1
+      local name, package = unpack(pending[index])
+      install(package, tools[name], function(success, latest)
+        running, done = running - 1, done + 1
+        if not success then failed[#failed + 1] = name end
+        say(("   %d/%d %s %s"):format(done, #pending, name, not success and "FAILED" or latest and "latest version" or tools[name].version))
+        next_one()
+      end)
+    end
+  end
+  next_one()
+  vim.wait(2400000, function() return done == #pending end, 200)
+  if #failed > 0 or done < #pending then
+    say("   Not installed: " .. table.concat(failed, ", "))
+    vim.cmd("cquit 1")
+  end
+  vim.cmd("qall!")
+end
+
+return M

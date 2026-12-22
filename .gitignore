@@ -1,0 +1,5 @@
+# Secrets and temporary files
+.env
+*.log
+*.swp
+.DS_Store

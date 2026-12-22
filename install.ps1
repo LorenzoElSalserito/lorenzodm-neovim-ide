@@ -1,0 +1,135 @@
+# Installs Neovim IDE on Windows: programs, font, languages, configuration, shortcut, plugins and language tools.
+# It asks no questions and only installs what is missing. An existing Neovim configuration is moved to a backup folder.
+# No administrator needed: the programs come from Scoop, in the home folder.
+#
+# From the repository:   double click install.cmd, or: powershell -ExecutionPolicy Bypass -File .\install.ps1
+# With a single line:    irm https://raw.githubusercontent.com/LorenzoElSalserito/lorenzodm-neovim-ide/main/install.ps1 | iex
+#   -Minimal      without Go, Java, Rust and PHP
+#   -ConfigOnly   configuration and shortcut only
+param([switch]$Minimal, [switch]$ConfigOnly)
+$ErrorActionPreference = 'Stop'
+
+# Started with the single line: download the repository and go on from there.
+if (-not $PSScriptRoot) {
+    $repository = 'https://github.com/LorenzoElSalserito/lorenzodm-neovim-ide'
+    Write-Host "Downloading $repository"
+    $folder = Join-Path $env:LOCALAPPDATA 'neovim-ide'
+    $source = Join-Path $folder 'source'
+    $archive = Join-Path $env:TEMP 'neovim-ide.zip'
+    if (Test-Path $source) { Remove-Item $source -Recurse -Force }
+    New-Item -ItemType Directory -Force $source | Out-Null
+    Invoke-WebRequest "$repository/archive/refs/heads/main.zip" -OutFile $archive -UseBasicParsing
+    Expand-Archive $archive $source -Force
+    Remove-Item $archive
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $source 'lorenzodm-neovim-ide-main\install.ps1')
+    return
+}
+
+$config = Join-Path $env:LOCALAPPDATA 'nvim'
+$problems = New-Object System.Collections.Generic.List[string]
+
+function Test-Tool($name) { [bool](Get-Command $name -ErrorAction SilentlyContinue) }
+function Write-Step($text) { Write-Host "`n== $text" }
+function Add-Problem($text) { $problems.Add($text); Write-Host "   WARNING: $text" }
+
+function Install-Scoop {
+    if (Test-Tool scoop) { return }
+    if ((Get-ExecutionPolicy -Scope CurrentUser) -in 'Undefined', 'Restricted', 'AllSigned') {
+        Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+    }
+    $script = Join-Path $env:TEMP 'install-scoop.ps1'
+    Invoke-RestMethod 'https://get.scoop.sh' -OutFile $script
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($admin) { & $script -RunAsAdmin } else { & $script }
+    $env:PATH = "$HOME\scoop\shims;$env:PATH"
+}
+
+function Install-Programs {
+    # Command to look for, Scoop package.
+    $programs = @(
+        @('git', 'git'), @('nvim', 'neovim'), @('neovide', 'extras/neovide'), @('gh', 'gh'), @('lazygit', 'extras/lazygit'),
+        @('rg', 'ripgrep'), @('fd', 'fd'), @('fzf', 'fzf'), @('gcc', 'gcc'), @('cmake', 'cmake'), @('ninja', 'ninja'),
+        @('node', 'nodejs-lts'), @('python', 'python'), @('tree-sitter', 'tree-sitter'), @('just', 'just'), @('sqlite3', 'sqlite'), @('unzip', 'unzip')
+    )
+    if (-not $Minimal) {
+        $programs += @(@('go', 'go'), @('java', 'java/temurin25-jdk'), @('mvn', 'maven'), @('cargo', 'rustup'), @('php', 'php'), @('composer', 'composer'))
+    }
+    # Scoop needs Git to add the other buckets.
+    if (-not (Test-Tool git)) { scoop install git }
+    foreach ($bucket in 'extras', 'nerd-fonts', 'java') { scoop bucket add $bucket *> $null }
+    foreach ($program in $programs) {
+        # Windows has a fake python that opens the Store: it does not count.
+        $found = Get-Command $program[0] -ErrorAction SilentlyContinue
+        if ($found -and $found.Source -notlike '*\WindowsApps\*') { continue }
+        Write-Host "   $($program[1])"
+        try { scoop install $program[1] } catch { Write-Host "   $_" }
+        if (-not (Test-Tool $program[0])) { Add-Problem "$($program[1]) was not installed" }
+    }
+    if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) {
+        try { scoop install nerd-fonts/JetBrainsMono-NF } catch { Add-Problem 'JetBrainsMono Nerd Font was not installed' }
+    }
+    if (-not $Minimal -and (Test-Tool rustup)) { rustup component add rust-analyzer rust-src }
+    $node = @(@('tsx', 'tsx'), @('prettier', 'prettier')) | Where-Object { -not (Test-Tool $_[0]) } | ForEach-Object { $_[1] }
+    if ($node) { npm.cmd install -g @node }
+}
+
+function Install-Configuration {
+    if (Test-Path $config) {
+        $backup = "$config.backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        Move-Item $config $backup
+        Write-Host "   The previous configuration is in $backup"
+    }
+    Copy-Item (Join-Path $PSScriptRoot 'nvim') $config -Recurse
+
+    # The real program. Scoop's shim would also open a black window.
+    $neovide = Join-Path $HOME 'scoop\apps\neovide\current\neovide.exe'
+    if (-not (Test-Path $neovide)) { $neovide = (Get-Command neovide -ErrorAction SilentlyContinue).Source }
+    if (-not $neovide) { Add-Problem 'Neovide is not installed: the shortcut was not created'; return }
+    $projects = Join-Path $HOME 'progetti'
+    New-Item -ItemType Directory -Force $projects | Out-Null
+    $icons = Join-Path $env:LOCALAPPDATA 'neovim-ide'
+    New-Item -ItemType Directory -Force $icons | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot 'windows\neovim-ide.ico') $icons -Force
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
+        (Join-Path ([Environment]::GetFolderPath('Programs')) 'Neovim IDE.lnk'))
+    $link.TargetPath = $neovide
+    $link.Arguments = '--maximized'
+    $link.WorkingDirectory = $projects
+    $link.IconLocation = Join-Path $icons 'neovim-ide.ico'
+    $link.Save()
+}
+
+if (-not $ConfigOnly) {
+    Write-Host 'Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools.'
+    Write-Host 'It needs an Internet connection and about 6 GB of free space. You can leave it alone until the end.'
+    Write-Step 'Scoop'
+    Install-Scoop
+    Write-Step 'Programs'
+    Install-Programs
+}
+Write-Step 'Configuration and shortcut'
+Install-Configuration
+if (-not $ConfigOnly -and (Test-Tool nvim)) {
+    # The configuration does not start its own downloads while this is set.
+    $env:IDE_SETUP = '1'
+    Write-Step 'Plugins'
+    nvim --headless '+Lazy! restore' +qa
+    # The first pass may download newer versions. The second one goes back to the tested versions, the same on every computer.
+    Copy-Item (Join-Path $PSScriptRoot 'nvim\lazy-lock.json') $config -Force
+    nvim --headless '+Lazy! restore' +qa
+    if ($LASTEXITCODE -ne 0) { Add-Problem 'some plugins were not downloaded: run this script again' }
+    Write-Step 'Language tools'
+    nvim --headless -c "lua require('ide.check').provision()"
+    if ($LASTEXITCODE -ne 0) { Add-Problem 'some language tools were not downloaded: run this script again' }
+    Write-Step 'Check'
+    nvim --headless -c "lua require('ide.check').console()"
+    if ($LASTEXITCODE -ne 0) { Add-Problem 'the check found something missing: see the lines with ERROR above' }
+    $env:IDE_SETUP = $null
+}
+
+if ($problems.Count -gt 0) {
+    Write-Host "`nFinished, with these things to fix:"
+    $problems | ForEach-Object { Write-Host " - $_" }
+    exit 1
+}
+Write-Host "`nDone. Open `"Neovim IDE`" from the Start menu."

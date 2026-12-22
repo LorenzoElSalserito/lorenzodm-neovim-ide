@@ -1,0 +1,14 @@
+Neovim IDE
+Copyright 2026 Lorenzo DM
+
+Licensed under the Apache License, Version 2.0. See LICENSE.md.
+
+The folder nvim/ started from the LazyVim starter
+(https://github.com/LazyVim/starter), Apache License 2.0. See nvim/LICENSE.
+
+The icon is derived from the Neovide icon
+(https://github.com/neovide/neovide), MIT License,
+Copyright (c) Neovide Contributors.
+
+Neovim, Neovide, the plugins, the language tools and the fonts are downloaded
+from their own projects during the installation and keep their own licenses.

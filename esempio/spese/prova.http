@@ -1,0 +1,6 @@
+### Tutte le spese
+GET http://localhost:8000/spese
+Accept: application/json
+
+### Totale di ogni categoria
+GET http://localhost:8000/riepilogo

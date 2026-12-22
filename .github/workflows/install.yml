@@ -1,0 +1,44 @@
+# Runs the full installation on clean GitHub machines, then the unit and end-to-end tests on what was installed.
+# The installer exits with an error if a program, a plugin or a language tool is missing.
+name: Install
+on:
+  push:
+    paths: [install.sh, install.ps1, install.cmd, "nvim/**", "tests/**", "linux/**", "macos/**", "windows/**", .github/workflows/install.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install
+        run: bash install.sh
+      - name: Unit tests
+        run: bash tests/run.sh unit
+      - name: End-to-end tests
+        run: bash tests/run.sh e2e --installed
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install
+        run: install.cmd
+        shell: cmd
+      # A new step does not see the PATH changed by Scoop.
+      - name: Unit tests
+        run: |
+          $env:PATH = "$HOME\scoop\shims;$HOME\scoop\apps\nodejs-lts\current\bin;$HOME\scoop\apps\nodejs-lts\current;$env:PATH"
+          nvim -l tests/unit.lua
+      - name: End-to-end tests
+        run: |
+          $env:PATH = "$HOME\scoop\shims;$HOME\scoop\apps\nodejs-lts\current\bin;$HOME\scoop\apps\nodejs-lts\current;$env:PATH"
+          nvim -l tests/e2e.lua --installed

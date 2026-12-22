@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Opens Neovide with the same tools as the terminal.
+# The desktop menu and the Dock do not read ~/.bashrc, so nvm, mise and Rust are loaded here.
+#
+# Usage: neovim-ide             reopens the last project, or the welcome screen
+#        neovim-ide FOLDER      opens the project
+#        neovim-ide FILE...     opens the files, from the Git root of the first one if there is one
+
+export PATH="$HOME/.local/bin:$PATH"
+# On macOS the PATH of applications does not include Homebrew.
+for prefix in /opt/homebrew /usr/local; do
+  [ -x "$prefix/bin/brew" ] && eval "$("$prefix/bin/brew" shellenv)"
+done
+export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+# shellcheck disable=SC1091
+[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+# shellcheck disable=SC1091
+[ -s "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+command -v mise >/dev/null && eval "$(mise env -s bash 2>/dev/null)"
+
+unset IDE_PROJECT
+if [ $# -eq 0 ]; then
+  projects="${IDE_PROJECTS:-$HOME/progetti}"
+  mkdir -p "$projects" && cd "$projects" || exit 1
+elif [ -d "$1" ]; then
+  cd "$1" || exit 1
+  export IDE_PROJECT=1
+  set --
+else
+  files=()
+  for f in "$@"; do
+    case "$f" in /*) files+=("$f") ;; *) files+=("$PWD/$f") ;; esac
+  done
+  dir=$(dirname -- "${files[0]}")
+  [ -d "$dir" ] && cd "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || echo "$dir")"
+  set -- "${files[@]}"
+fi
+
+# --maximized is enough on macOS and Wayland. On X11 lua/ide/window.lua takes care of it.
+# The option follows "Open maximized" in the Settings window.
+state="${XDG_STATE_HOME:-$HOME/.local/state}/nvim/ide.json"
+grep -qs '"maximized":false' "$state" || set -- --maximized "$@"
+
+command -v neovide >/dev/null || PATH="$PATH:/Applications/Neovide.app/Contents/MacOS"
+exec neovide "$@"
