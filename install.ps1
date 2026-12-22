@@ -4,7 +4,7 @@
 #
 # From the repository:   double click install.cmd, or: powershell -ExecutionPolicy Bypass -File .\install.ps1
 # With a single line:    irm https://raw.githubusercontent.com/LorenzoElSalserito/lorenzodm-neovim-ide/main/install.ps1 | iex
-#   -Minimal      without Go, Java, Rust and PHP
+#   -Minimal      without .NET, Go, Java, Rust and PHP
 #   -ConfigOnly   configuration and shortcut only
 param([switch]$Minimal, [switch]$ConfigOnly)
 $ErrorActionPreference = 'Stop'
@@ -51,6 +51,19 @@ function Install-Scoop {
     $env:PATH = "$HOME\scoop\shims;$env:PATH"
 }
 
+# PHP from Scoop starts with every extension switched off, and Composer, Laravel and Symfony need some of them.
+function Enable-PhpExtensions {
+    $folder = Join-Path $HOME 'scoop\apps\php\current'
+    $settings = Join-Path $folder 'cli\conf.d'
+    if (-not (Test-Path $settings)) { return }
+    $ErrorActionPreference = 'Continue'
+    $loaded = @(& (Join-Path $folder 'php.exe') -m 2>$null)
+    if ($LASTEXITCODE -ne 0) { Add-Problem 'PHP does not start: install the Microsoft Visual C++ Redistributable, then run this script again'; return }
+    $lines = 'curl', 'fileinfo', 'intl', 'mbstring', 'openssl', 'pdo_sqlite', 'sqlite3', 'zip' |
+        Where-Object { $loaded -notcontains $_ -and (Test-Path (Join-Path $folder "ext\php_$_.dll")) } | ForEach-Object { "extension=$_" }
+    if ($lines) { Add-Content -Path (Join-Path $settings 'neovim-ide.ini') -Value $lines }
+}
+
 function Install-Programs {
     # Command to look for, Scoop package.
     $programs = @(
@@ -59,7 +72,7 @@ function Install-Programs {
         @('node', 'nodejs-lts'), @('python', 'python'), @('tree-sitter', 'tree-sitter'), @('just', 'just'), @('sqlite3', 'sqlite'), @('unzip', 'unzip')
     )
     if (-not $Minimal) {
-        $programs += @(@('go', 'go'), @('java', 'java/temurin25-jdk'), @('mvn', 'maven'), @('cargo', 'rustup'), @('php', 'php'), @('composer', 'composer'))
+        $programs += @(@('dotnet', 'dotnet-sdk'), @('go', 'go'), @('java', 'java/temurin25-jdk'), @('mvn', 'maven'), @('cargo', 'rustup'), @('php', 'php'), @('composer', 'composer'))
     }
     # Scoop needs Git to add the other buckets.
     if (-not (Test-Tool git)) { Invoke-Scoop install git }
@@ -85,6 +98,7 @@ function Install-Programs {
         $env:JAVA_HOME = $processHome
         if (-not (Test-Path "$HOME\scoop\apps\temurin25-jdk")) { Add-Problem 'Java 25 was not installed: only Java projects need it' }
     }
+    if (-not $Minimal) { Enable-PhpExtensions }
     if (-not $Minimal -and (Test-Tool rustup)) { rustup component add rust-analyzer rust-src }
     $node = @(@('tsx', 'tsx'), @('prettier', 'prettier')) | Where-Object { -not (Test-Tool $_[0]) } | ForEach-Object { $_[1] }
     if ($node) { npm.cmd install -g @node }
@@ -118,7 +132,7 @@ function Install-Configuration {
 
 if (-not $ConfigOnly) {
     Write-Host 'Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools.'
-    Write-Host 'It needs an Internet connection and about 6 GB of free space. You can leave it alone until the end.'
+    Write-Host 'It needs an Internet connection and about 8 GB of free space. You can leave it alone until the end.'
     Write-Step 'Scoop'
     Install-Scoop
     Write-Step 'Programs'

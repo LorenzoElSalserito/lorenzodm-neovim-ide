@@ -11,7 +11,7 @@ usage() {
   cat <<'END'
 Usage: bash install.sh [options]
   (none)         everything
-  --minimal      without Go, Java, Rust and PHP
+  --minimal      without .NET, Go, Java, Rust and PHP
   --config-only  configuration and launcher only
 END
 }
@@ -63,6 +63,9 @@ export PATH="$bin:$PATH"
 
 # --- System packages on Linux -------------------------------------------------------------
 
+# True if PHP has the module, also when it is installed but switched off.
+php_module() { [ "$(php -d display_errors=0 -d display_startup_errors=0 -d "$1=$2" -m 2>/dev/null | grep -cix "$2")" -gt 0 ]; }
+
 linux_packages() {
   local missing="" tool list name available=""
   for tool in git curl unzip xz cc cmake ninja rg fzf gh python3 sqlite3 fc-list wmctrl zenity; do
@@ -74,13 +77,21 @@ linux_packages() {
   if ! $minimal; then
     have php || missing="$missing php"
     have composer || missing="$missing composer"
+    if have php; then
+      # What Laravel, Symfony and the PHP debugger need.
+      for name in curl intl mbstring pdo_sqlite xml zip; do php_module extension "$name" || missing="$missing php-$name"; done
+      # openSUSE has no package for the debugger.
+      have zypper || php_module zend_extension xdebug || missing="$missing php-xdebug"
+    fi
+    # .NET does not start without these libraries.
+    ls /usr/lib*/libicuuc.so.* /usr/lib/*/libicuuc.so.* >/dev/null 2>&1 || missing="$missing icu"
   fi
   if [ -z "$missing" ]; then note "All of them are already here"; return 0; fi
   note "Missing:$missing"
   note "Installing them may require your password."
   if have apt-get; then
     list="git curl unzip xz-utils build-essential cmake ninja-build ripgrep fd-find fzf xclip wl-clipboard wmctrl zenity gh python3 python3-venv sqlite3 fontconfig desktop-file-utils"
-    $minimal || list="$list php-cli php-xml php-mbstring php-curl composer"
+    $minimal || list="$list php-cli php-xml php-mbstring php-curl php-zip php-intl php-sqlite3 php-xdebug composer $(apt-cache search --names-only '^libicu[0-9]+$' | cut -d ' ' -f 1 | sort -V | tail -n 1)"
     as_root apt-get update || return 1
     for name in $list; do
       if apt-cache show "$name" >/dev/null 2>&1; then available="$available $name"; else problem "this distribution has no package called $name"; fi
@@ -89,17 +100,17 @@ linux_packages() {
     as_root apt-get install -y $available
   elif have dnf; then
     list="git curl unzip xz gcc gcc-c++ make cmake ninja-build ripgrep fd-find fzf xclip wl-clipboard wmctrl zenity gh python3 sqlite fontconfig desktop-file-utils"
-    $minimal || list="$list php-cli php-xml php-mbstring composer"
+    $minimal || list="$list php-cli php-xml php-mbstring php-pdo php-intl php-pecl-zip php-pecl-xdebug3 composer libicu"
     # shellcheck disable=SC2086
     as_root dnf install -y --setopt=strict=0 $list
   elif have pacman; then
     list="git curl unzip xz base-devel cmake ninja ripgrep fd fzf xclip wl-clipboard wmctrl zenity github-cli python sqlite fontconfig desktop-file-utils neovim neovide lazygit"
-    $minimal || list="$list php composer"
+    $minimal || list="$list php php-sqlite xdebug composer icu"
     # shellcheck disable=SC2086
     as_root pacman -S --needed --noconfirm $list
   elif have zypper; then
     list="git curl unzip xz gcc gcc-c++ make cmake ninja ripgrep fd fzf xclip wl-clipboard wmctrl zenity gh python3 sqlite3 fontconfig desktop-file-utils"
-    $minimal || list="$list php8-cli php-composer2"
+    $minimal || list="$list php8-cli php8-curl php8-intl php8-mbstring php8-sqlite php8-zip php-composer2"
     # shellcheck disable=SC2086
     as_root zypper --non-interactive install $list
   else
@@ -169,6 +180,7 @@ linux_runtimes() {
     have go || wanted="$wanted go@latest"
     have mvn || wanted="$wanted maven@3"
     have java || wanted="$wanted java@temurin-25"
+    have dotnet || wanted="$wanted dotnet@latest"
   fi
   if ! have mise && { [ -n "$wanted" ] || ! $minimal; }; then
     curl -fsSL --retry 3 https://mise.run -o "$work/mise.sh" && sh "$work/mise.sh" || return 1
@@ -213,7 +225,7 @@ macos_packages() {
     have "${pair%%:*}" || wanted="$wanted ${pair##*:}"
   done
   if ! $minimal; then
-    for pair in go:go mvn:maven php:php composer:composer; do have "${pair%%:*}" || wanted="$wanted ${pair##*:}"; done
+    for pair in dotnet:dotnet go:go mvn:maven php:php composer:composer; do have "${pair%%:*}" || wanted="$wanted ${pair##*:}"; done
   fi
   # shellcheck disable=SC2086
   if [ -n "$wanted" ]; then note "$wanted"; brew install $wanted || return 1; fi
@@ -310,7 +322,7 @@ check() { nvim --headless -c "lua require('ide.check').console()" 2>/dev/null; }
 
 if ! $config_only; then
   echo "Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools."
-  echo "It needs an Internet connection and about 6 GB of free space. You can leave it alone until the end."
+  echo "It needs an Internet connection and about 8 GB of free space. You can leave it alone until the end."
   case "$os" in
     Linux)
       step "System packages"; linux_packages || problem "some system packages were not installed"

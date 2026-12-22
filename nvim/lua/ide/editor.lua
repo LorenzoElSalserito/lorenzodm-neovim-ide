@@ -8,7 +8,7 @@ local A = require("ide.actions")
 function M.find_action()
   local menu, items = require("ide.menu"), {}
   for _, name in ipairs(menu.order) do
-    for _, entry in ipairs(menu.menus[name]) do
+    for _, entry in ipairs(menu.items(name)) do
       if entry then items[#items + 1] = { text = name .. " " .. entry[1], place = name, label = entry[1], key = entry[2], action = entry[3] } end
     end
   end
@@ -95,27 +95,23 @@ function M.compare_file()
   end)
 end
 
--- File nuovi da un modello.
-local function package_of(dir)
-  local path = vim.fs.normalize(dir):match("/src/main/java/?(.*)$") or vim.fs.normalize(dir):match("/src/test/java/?(.*)$") or vim.fs.normalize(dir):match("/src/?(.*)$")
-  return path and path ~= "" and path:gsub("/", ".") or nil
-end
+-- File nuovi da un modello. Quelli del progetto aperto, per esempio di Spring o Laravel, sono in lua/ide/scaffold.lua.
 local function java(kind)
   return function(name, dir)
-    local package = package_of(dir)
+    local package = require("ide.scaffold").package_of(dir)
     local lines = package and { "package " .. package .. ";", "" } or {}
     vim.list_extend(lines, { ("public %s %s%s {"):format(kind, name, kind == "record" and "()" or ""), "    ", "}" })
     return lines, #lines - 1
   end
 end
-local kinds = {
-  { "File…", "" },
-  { "Folder…", "/" },
-  false,
+local plain = { { "File…", "" }, { "Folder…", "/" } }
+local java_kinds = {
   { "Java Class…", ".java", java("class") },
   { "Java Interface…", ".java", java("interface") },
   { "Java Record…", ".java", java("record") },
   { "Java Enum…", ".java", java("enum") },
+}
+local kinds = {
   { "Python File…", ".py" },
   { "TypeScript File…", ".ts" },
   { "JavaScript File…", ".js" },
@@ -144,18 +140,24 @@ local function create(kind, dir)
   vim.ui.input({ prompt = ("New %s in %s: "):format(kind[1]:gsub("…", ""), shown == "." and vim.fs.basename(dir) or shown) }, function(name)
     name = vim.trim(name or "")
     if name == "" then return end
+    if kind.run then return kind.run(name) end
+    local dir = kind.folder and kind.folder(dir) or dir
     if kind[2] == "/" then return vim.fn.mkdir(vim.fs.joinpath(dir, name), "p") end
     -- Per Java si può scrivere anche il package: org.example.Main
     if kind[2] == ".java" then name = name:gsub("%.java$", ""):gsub("%.", "/") end
-    if kind[2] ~= "" and name:sub(-#kind[2]) ~= kind[2] then name = name .. kind[2] end
+    if kind[2] ~= "" and name:sub(-#kind[2]) == kind[2] then name = name:sub(1, -#kind[2] - 1) end
+    -- OrderController si può scrivere anche solo Order.
+    if kind.suffix and name:sub(-#kind.suffix) ~= kind.suffix then name = name .. kind.suffix end
+    if kind[2] ~= "" then name = name .. kind[2] end
     local path = vim.fs.joinpath(dir, name)
     local exists = vim.uv.fs_stat(path) ~= nil
     local row
     if not exists then
       vim.fn.mkdir(vim.fs.dirname(path), "p")
       local lines = {}
-      if kind[3] then lines, row = kind[3](vim.fs.basename(path):gsub("%.%w+$", ""), vim.fs.dirname(path)) end
+      if kind[3] then lines, row = kind[3](vim.fs.basename(path):gsub("%..*$", ""), vim.fs.dirname(path)) end
       vim.fn.writefile(lines, path)
+      if kind.after then kind.after(path) end
     end
     A.edit(path)
     if exists then return vim.notify(vim.fs.basename(path) .. " already exists") end
@@ -168,8 +170,10 @@ end
 
 function M.new()
   local dir, items = target_dir(), {}
-  for index, kind in ipairs(kinds) do
-    items[index] = kind and { kind[1], "", function() create(kind, dir) end } or false
+  local own, java = require("ide.scaffold").kinds(dir)
+  for _, group in ipairs({ plain, own, java and java_kinds or {}, kinds }) do
+    if #items > 0 and #group > 0 then items[#items + 1] = false end
+    for _, kind in ipairs(group) do items[#items + 1] = kind and { kind[1], "", function() create(kind, dir) end } or false end
   end
   require("ide.popup").open(items, { name = "new", row = 2, col = require("ide.menu").columns.File or 1 })
 end
@@ -190,6 +194,26 @@ function M.encoding()
   end
   choose({ { header = "Save the File As" }, item("UTF-8", "utf-8", false), item("UTF-8 with BOM", "utf-8", true), item("UTF-16 LE", "utf-16le", true), item("ISO-8859-1", "latin1", false) })
 end
+-- Rientri di un file appena aperto: gli stessi che usa già, oppure quelli abituali del suo linguaggio.
+-- Se il progetto li decide in .editorconfig, valgono quelli.
+local FOUR = { cs = true, fsharp = true, vb = true, razor = true, php = true, blade = true, twig = true, java = true, kotlin = true, groovy = true }
+function M.indent(buf)
+  if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "" then return end
+  local own = vim.b[buf].editorconfig or {}
+  if own.indent_style or own.indent_size then return end
+  local least
+  for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 400, false)) do
+    -- Le righe che cominciano con * sono il seguito di un commento.
+    local space = line:match("^(%s+)[^%s*]")
+    if space and space:find("\t") then
+      vim.bo[buf].expandtab, vim.bo[buf].shiftwidth, vim.bo[buf].tabstop, vim.bo[buf].softtabstop = false, 4, 4, 4
+      return
+    elseif space then least = math.min(least or 80, #space) end
+  end
+  local size = (least == 2 or least == 4) and least or FOUR[vim.bo[buf].filetype] and 4
+  if size then vim.bo[buf].expandtab, vim.bo[buf].shiftwidth, vim.bo[buf].tabstop, vim.bo[buf].softtabstop = true, size, size, size end
+end
+
 function M.indentation()
   local items = { { header = "Indent With" } }
   for _, size in ipairs({ 2, 4, 8 }) do

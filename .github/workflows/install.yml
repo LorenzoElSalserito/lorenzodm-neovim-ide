@@ -27,6 +27,7 @@ jobs:
         run: bash tests/run.sh unit
       - name: End-to-end tests
         if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: bash tests/run.sh e2e --installed
   windows:
     runs-on: windows-latest
@@ -44,6 +45,7 @@ jobs:
           nvim -l tests/unit.lua
       - name: End-to-end tests
         if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: |
           $env:PATH = "$HOME\scoop\shims;$HOME\scoop\apps\nodejs-lts\current\bin;$HOME\scoop\apps\nodejs-lts\current;$env:PATH"
           nvim -l tests/e2e.lua --installed

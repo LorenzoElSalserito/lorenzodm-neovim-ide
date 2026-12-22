@@ -184,12 +184,31 @@ end
 
 -- Altri linguaggi --------------------------------------------------------------
 
+-- Profili di Spring: un file application-NOME.properties o .yml per ognuno.
+local function profiles(dir)
+  local names, seen = {}, {}
+  for _, file in ipairs(vim.fn.glob(join(dir, "src/main/resources/application-*"), true, true)) do
+    local name = vim.fs.basename(file):match("^application%-([%w_-]+)%.%a+$")
+    if name and not seen[name] then
+      seen[name] = true
+      names[#names + 1] = name
+    end
+  end
+  return names
+end
+-- Applicazione di prova che accende da sola il database e gli altri servizi in Docker.
+local function containers(dir) return #vim.fn.glob(join(dir, "src/test/**/Test*Application.*"), true, true) > 0 end
+
 local function maven(dir, files, add)
   local wrapper = win32 and "mvnw.cmd" or "mvnw"
   local start = files[wrapper] and (win32 and { join(dir, wrapper) } or { "sh", join(dir, wrapper) }) or { "mvn" }
   local function goal(name, kind, rank, ...) add({ name = name, cmd = vim.list_extend(vim.deepcopy(start), { ... }), kind = kind, rank = rank }) end
   local pom = text_of(join(dir, "pom.xml"))
-  if pom:find("spring%-boot") then goal("Spring Boot", "dev", 1, "spring-boot:run")
+  if pom:find("spring%-boot") then
+    goal("Spring Boot", "dev", 1, "spring-boot:run")
+    for _, name in ipairs(profiles(dir)) do goal("Spring Boot, profile " .. name, "dev", 1.5, "spring-boot:run", "-Dspring-boot.run.profiles=" .. name) end
+    if containers(dir) then goal("Spring Boot with test containers", "dev", 1.6, "spring-boot:test-run") end
+    if pom:find("spring%-boot%-maven%-plugin") then goal("Spring Boot image", "package", 8, "spring-boot:build-image") end
   elseif pom:find("javafx%-maven%-plugin") then goal("JavaFX", "dev", 1, "javafx:run")
   elseif pom:find("<packaging>war</packaging>") then
     -- Un WAR ha bisogno di un server. Jetty si usa senza modificare il pom: la versione dipende dalle API (javax o jakarta).
@@ -198,22 +217,128 @@ local function maven(dir, files, add)
   else goal("Maven run", "dev", 1, "compile", "exec:java") end
   goal("Maven package", "build", 4, "package")
   goal("Maven test", "test", 5, "test")
+  goal("Maven verify", "test", 5.5, "verify")
+  goal("Maven clean", "other", 9, "clean")
 end
 
 local function gradle(dir, files, add)
   local wrapper = win32 and "gradlew.bat" or "gradlew"
   local start = files[wrapper] and (win32 and { join(dir, wrapper) } or { "sh", join(dir, wrapper) }) or { "gradle" }
   local function task(name, kind, rank, goal, more)
-    add(vim.tbl_extend("force", { name = name, cmd = vim.list_extend(vim.deepcopy(start), { goal }), kind = kind, rank = rank }, more or {}))
+    add(vim.tbl_extend("force", { name = name, cmd = vim.list_extend(vim.list_extend(vim.deepcopy(start), { goal }), more and more.args or {}), kind = kind, rank = rank }, more or {}))
   end
   local text = text_of(join(dir, "build.gradle")) .. text_of(join(dir, "build.gradle.kts"))
   local spring = text:find("springframework%.boot")
   if spring then
     task("Spring Boot", "dev", 1, "bootRun", { ready = "Started %S+ in [%d.,]+" })
+    for _, name in ipairs(profiles(dir)) do task("Spring Boot, profile " .. name, "dev", 1.5, "bootRun", { args = { "--args=--spring.profiles.active=" .. name } }) end
+    if containers(dir) then task("Spring Boot with test containers", "dev", 1.6, "bootTestRun") end
     task("Gradle bootJar", "build", 4.5, "bootJar")
+    task("Spring Boot image", "package", 8, "bootBuildImage")
   else task("Gradle run", "dev", 1, "run") end
   task("Gradle build", "build", 4, "build")
   task("Gradle test", "test", 5, "test")
+  task("Gradle clean", "other", 9, "clean")
+end
+
+local function dotnet(dir, files, add)
+  local net = require("ide.dotnet")
+  local found = net.scan(dir)
+  local env = next(net.env) and vim.iter(found.projects):any(function(project) return project.windows end) and net.env or nil
+  local function task(name, kind, rank, args, more)
+    add(vim.tbl_extend("force", { name = "dotnet " .. name, cmd = vim.list_extend({ "dotnet" }, args), env = env, kind = kind, rank = rank }, more or {}))
+  end
+  local programs = vim.tbl_filter(net.can_run, found.projects)
+  for index, project in ipairs(programs) do
+    local path = vim.fs.relpath(dir, project.path)
+    local label = #programs > 1 and " " .. project.name or ""
+    -- I programmi web prima degli altri. Con `watch` ogni modifica salvata si vede subito.
+    local rank = (project.web and 1 or 1.4) + math.min(index, 9) / 100
+    task("run" .. label, "dev", rank, { "run", "--project", path })
+    task("watch" .. label, "dev", rank + 0.2, { "watch", "--project", path }, { env = vim.tbl_extend("force", env or {}, { DOTNET_WATCH_SUPPRESS_EMOJIS = "1" }) })
+  end
+  -- Con più soluzioni nella cartella dotnet chiede quale: si usa il progetto, se è uno solo.
+  if found.many then return end
+  local target = found.solution and { found.solution } or {}
+  local function with(...) return vim.list_extend({ ... }, target) end
+  task("build", "build", 4, with("build"))
+  if vim.iter(found.projects):any(function(project) return project.test end) then task("test", "test", 5, { "test" }) end
+  task("format", "other", 9, with("format"))
+  task("publish", "package", 8, with("publish", "-c", "Release"))
+  task("clean", "other", 9, with("clean"))
+  task("restore", "install", 10, with("restore"))
+  -- Entity Framework: il suo programma si usa senza installarlo, se il progetto non ne ha già uno.
+  local manifest = text_of(join(dir, ".config", "dotnet-tools.json")) .. text_of(join(dir, "dotnet-tools.json"))
+  local ef = manifest:find("dotnet%-ef") and { "ef" } or { "tool", "exec", "--yes", "dotnet-ef", "--" }
+  for _, project in ipairs(found.projects) do
+    if project.entity then
+      local label = vim.iter(found.projects):filter(function(other) return other.entity end):fold(0, function(count) return count + 1 end) > 1 and " " .. project.name or ""
+      local where = { "--project", vim.fs.relpath(dir, project.path) }
+      local start = programs[1] and { "--startup-project", vim.fs.relpath(dir, (project.runs and project or programs[1]).path) } or {}
+      local function entity(name, args, more)
+        local cmd = vim.list_extend(vim.list_extend(vim.list_extend(vim.deepcopy(ef), args), where), start)
+        task("EF " .. name .. label, "other", 6.5, cmd, more)
+      end
+      entity("update database", { "database", "update" })
+      entity("list migrations", { "migrations", "list" })
+      entity("add migration…", { "migrations", "add" }, { ask = "Name of the migration", at = #ef + 4 })
+    end
+  end
+end
+
+local function php(dir, files, add)
+  local data = json(join(dir, "composer.json"))
+  local needs = vim.tbl_extend("keep", type(data.require) == "table" and data.require or {}, type(data["require-dev"]) == "table" and data["require-dev"] or {})
+  local laravel, symfony = files["artisan"], files["bin"] and needs["symfony/framework-bundle"] ~= nil
+  local function task(name, kind, rank, cmd, more)
+    add(vim.tbl_extend("force", { name = name, cmd = cmd, kind = kind, rank = rank, vendor = files["composer.json"] }, more or {}))
+  end
+  if laravel then
+    local function artisan(name, kind, rank, args, more) task(name, kind, rank, vim.list_extend({ "php", "artisan" }, args), more) end
+    artisan("Laravel server", "dev", 1, { "serve" })
+    artisan("Laravel queue", "dev", 3, { "queue:work" })
+    artisan("Laravel scheduler", "dev", 3.1, { "schedule:work" })
+    artisan("Laravel test", "test", 5, { "test" })
+    artisan("Laravel migrate", "other", 6, { "migrate" })
+    artisan("Laravel migrate and seed again", "other", 6.1, { "migrate:fresh", "--seed" }, { erases = true })
+    artisan("Laravel routes", "other", 6.2, { "route:list" })
+    artisan("Laravel clear caches", "other", 6.3, { "optimize:clear" })
+    artisan("Laravel command…", "other", 6.4, {}, { ask = "php artisan" })
+  elseif symfony then
+    local function console(name, kind, rank, args, more) task(name, kind, rank, vim.list_extend({ "php", "bin/console" }, args), more) end
+    task("Symfony server", "dev", 1, installed("symfony") and { "symfony", "server:start" } or { "php", "-S", "localhost:8000", "-t", "public" })
+    if needs["symfony/messenger"] then console("Symfony messages", "dev", 3, { "messenger:consume", "-vv" }) end
+    if needs["doctrine/doctrine-migrations-bundle"] or needs["symfony/orm-pack"] then
+      console("Symfony migrate", "other", 6, { "doctrine:migrations:migrate", "--no-interaction" })
+      if needs["symfony/maker-bundle"] then console("Symfony make migration", "other", 6.1, { "make:migration" }) end
+    end
+    console("Symfony routes", "other", 6.2, { "debug:router" })
+    console("Symfony clear cache", "other", 6.3, { "cache:clear" })
+    console("Symfony command…", "other", 6.4, {}, { ask = "php bin/console" })
+  elseif files["index.php"] then task("PHP server", "dev", 1, { "php", "-S", "localhost:8000" })
+  elseif vim.uv.fs_stat(join(dir, "public", "index.php")) then task("PHP server", "dev", 1, { "php", "-S", "localhost:8000", "-t", "public" }) end
+  if not files["composer.json"] then return end
+  if not laravel then
+    if needs["pestphp/pest"] then task("Pest", "test", 5, { "php", "vendor/bin/pest" })
+    elseif needs["phpunit/phpunit"] or needs["symfony/test-pack"] then task("PHPUnit", "test", 5, { "php", symfony and files["bin"] and vim.uv.fs_stat(join(dir, "bin/phpunit")) and "bin/phpunit" or "vendor/bin/phpunit" }) end
+  end
+  if needs["laravel/pint"] then task("Pint", "check", 7, { "php", "vendor/bin/pint" }) end
+  if files["phpstan.neon"] or files["phpstan.neon.dist"] or files["phpstan.dist.neon"] then
+    local own = needs["phpstan/phpstan"] or needs["larastan/larastan"] or needs["phpstan/phpstan-symfony"]
+    task("PHPStan", "check", 7, own and { "php", "vendor/bin/phpstan", "analyse" } or { "phpstan", "analyse" })
+  end
+  -- Gli script scritti nel progetto. Quelli legati agli eventi di Composer partono da soli.
+  local names = vim.tbl_keys(type(data.scripts) == "table" and data.scripts or {})
+  table.sort(names)
+  for _, name in ipairs(names) do
+    if not name:find("^pre%-") and not name:find("^post%-") and name ~= "auto-scripts" then
+      local body = data.scripts[name]
+      local kind = M.kind(name, type(body) == "table" and table.concat(vim.tbl_filter(function(line) return type(line) == "string" end, body), "\n") or tostring(body))
+      task("composer run " .. name, kind, (laravel and name == "dev") and 1.1 or RANK[kind], { "composer", "run", name }, { vendor = name ~= "setup" and true or nil })
+    end
+  end
+  task("composer install", "install", 10, { "composer", "install" }, { installs = true, manager = "composer", vendor = false })
+  task("composer update", "install", 10, { "composer", "update" }, { vendor = false })
 end
 
 local function make(dir, file, add)
@@ -261,8 +386,8 @@ end
 
 -- Ricerca ----------------------------------------------------------------------
 
-local SKIP = { node_modules = true, build = true, dist = true, out = true, target = true, release = true, vendor = true, venv = true, __pycache__ = true }
-local MARKERS = { "package.json", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "go.mod", "manage.py", "artisan" }
+local SKIP = { node_modules = true, build = true, dist = true, out = true, target = true, release = true, vendor = true, venv = true, __pycache__ = true, bin = true, obj = true }
+local MARKERS = { "package.json", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "go.mod", "manage.py", "artisan", "composer.json", "*.sln", "*.slnx", "*.csproj", "*.fsproj", "*.vbproj" }
 
 local function contents(dir)
   local files = { list = {}, folders = {} }
@@ -295,7 +420,9 @@ local function scan(root, dir, files, parent, add)
     add({ name = "go test", cmd = { "go", "test", "./..." }, kind = "test", rank = 5 })
   end
   python(dir, files, add)
-  if files["artisan"] then add({ name = "Laravel server", cmd = { "php", "artisan", "serve" }, kind = "dev", rank = 1 }) end
+  local function is_dotnet(list) return vim.iter(list.list or {}):any(function(name) return name:find("%.slnx?$") ~= nil or name:find("%.%a+proj$") ~= nil end) end
+  if is_dotnet(files) and not is_dotnet(parent) then dotnet(dir, files, add) end
+  if files["artisan"] or files["composer.json"] or files["index.php"] then php(dir, files, add) end
   for _, name in ipairs({ "GNUmakefile", "makefile", "Makefile" }) do
     if files[name] then make(dir, name, add) break end
   end
@@ -336,7 +463,7 @@ function M.find(root)
   for _, task in ipairs(found) do for _, member in ipairs(task.package and task.package.members or {}) do members[member.dir] = true end end
   for _, name in ipairs(top.folders) do
     local dir = join(root, name)
-    if not SKIP[name] and name:sub(1, 1) ~= "." and not members[dir] and vim.iter(MARKERS):any(function(file) return vim.uv.fs_stat(join(dir, file)) ~= nil end) then
+    if not SKIP[name] and name:sub(1, 1) ~= "." and not members[dir] and vim.iter(MARKERS):any(function(file) return file:find("*", 1, true) and #vim.fn.glob(join(dir, file), true, true) > 0 or vim.uv.fs_stat(join(dir, file)) ~= nil end) then
       collect(dir, contents(dir), top)
     end
   end
@@ -442,8 +569,9 @@ function M.note(task)
   return table.concat(notes, ", ")
 end
 
--- Vero se mancano i pacchetti npm di cui lo script ha bisogno.
+-- Vero se mancano i pacchetti, di npm o di Composer, di cui l'attività ha bisogno.
 function M.missing_packages(task)
+  if task.vendor then return vim.uv.fs_stat(join(task.cwd, "vendor", "autoload.php")) == nil end
   if not task.script then return false end
   local data = task.package.data
   if not next(data.dependencies or {}) and not next(data.devDependencies or {}) then return false end

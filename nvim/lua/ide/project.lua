@@ -72,15 +72,7 @@ function M.close()
   Snacks.dashboard.open({ win = vim.api.nvim_get_current_win() })
 end
 
-function M.create()
-  vim.fn.mkdir(M.home(), "p")
-  vim.ui.input({ prompt = "New project: ", default = vim.fn.fnamemodify(M.home(), ":~") .. "/", completion = "dir" }, function(path)
-    if not path or path:sub(-1) == "/" or path == "" then return end
-    path = vim.fs.normalize(path)
-    vim.fn.mkdir(path, "p")
-    M.open(path)
-  end)
-end
+function M.create() require("ide.scaffold").new_project() end
 
 -- Voci del menu del progetto nella barra in alto.
 function M.menu()

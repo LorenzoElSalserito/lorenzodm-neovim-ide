@@ -16,6 +16,10 @@ vim.opt.wrap = false
 vim.opt.confirm = true
 -- Su Windows tree-sitter cerca il compilatore di Visual Studio: se non c'è, usa gcc.
 if vim.fn.has("win32") == 1 and not vim.env.CC and vim.fn.executable("cl") == 0 and vim.fn.executable("gcc") == 1 then vim.env.CC = "gcc" end
+require("ide.dotnet").environment()
+vim.api.nvim_create_autocmd("FileType", {
+  callback = function(event) vim.schedule(function() require("ide.editor").indent(event.buf) end) end,
+})
 vim.g.lazyvim_php_lsp = "phpactor"
 vim.g.lazyvim_python_lsp = "pyright"
 

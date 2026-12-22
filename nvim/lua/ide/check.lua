@@ -11,17 +11,28 @@ local function has(...)
   return false
 end
 
--- Vero se c'è il programma di cui uno strumento ha bisogno: node, python, go, java o php.
+-- Vero se c'è il programma di cui uno strumento ha bisogno: node, python, go, java, php, composer o dotnet.
+-- Composer da solo non basta: gli strumenti che scarica girano con PHP.
 function M.runtime(name)
   if name == "python" then return has("python3", "python") end
+  if name == "composer" then return has("composer") and has("php") end
+  if name == "dotnet" then return require("ide.dotnet").modern() end
   return name == nil or has(name)
 end
 
--- Strumenti con la loro versione: { nome = { version, needs, files } }.
+-- Strumenti con la loro versione: { nome = { version, needs, files, systems } }.
 -- files sostituisce gli indirizzi del catalogo di Mason: serve quando quelli puntano a versioni provvisorie, che spariscono.
-function M.tools()
+-- systems cambia queste voci, e l'archivio da scaricare (asset), solo su un sistema: darwin_arm64, darwin_x64, linux_x64, win_x64...
+function M.tools(system)
   local file = vim.fs.joinpath(vim.fn.stdpath("config"), "tools-lock.json")
-  return vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
+  local tools = vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
+  local machine = vim.uv.os_uname().machine:lower()
+  system = system or (windows and "win" or mac and "darwin" or "linux") .. ((machine == "arm64" or machine == "aarch64") and "_arm64" or "_x64")
+  for name, tool in pairs(tools) do
+    local own = (tool.systems or {})[system]
+    if own then tools[name] = vim.tbl_extend("force", tool, own) end
+  end
+  return tools
 end
 
 -- Strumenti utilizzabili su questo computer, in ordine alfabetico.
@@ -92,9 +103,14 @@ function M.results()
   absent = absent_parsers(wanted)
   need(#absent == 0, ("Syntax parsers: %d of %d"):format(#wanted - #absent, #wanted), "Missing: " .. table.concat(absent, ", ") .. ". Run :TSInstall with these names")
 
-  for _, item in ipairs({ { "Java", "java" }, { "Maven", "mvn" }, { "Go", "go" }, { "Rust", "cargo" }, { "PHP", "php" }, { "Composer", "composer" } }) do
+  for _, item in ipairs({
+    { "Java", "java" }, { "Maven", "mvn" }, { "Go", "go" }, { "Rust", "cargo" }, { "PHP", "php" }, { "Composer", "composer" },
+  }) do
     need(has(item[2]), item[1], "Install it only if you use this language", "warn")
   end
+  local dotnet = require("ide.dotnet")
+  local major = select(2, dotnet.sdk())
+  need(dotnet.modern(), ".NET SDK" .. (major > 0 and " " .. major or ""), major > 0 and "C# and F# need version 10 or later" or "Install it only if you use this language", "warn")
   if has("cargo") then need(output({ "rust-analyzer", "--version" }) ~= "", "rust-analyzer", "Run: rustup component add rust-analyzer", "warn") end
 
   local names = M.usable()
@@ -129,6 +145,7 @@ local function install(package, tool, done)
   for _, download in ipairs(tool.files and package.spec.source.download or {}) do
     download.files = vim.tbl_extend("force", download.files, tool.files)
   end
+  if tool.asset then package.spec.source.asset = tool.asset end
   local function try(options, failed)
     local ok = pcall(package.install, package, options, vim.schedule_wrap(function(success)
       if success then done(true, options.version == nil) else failed() end

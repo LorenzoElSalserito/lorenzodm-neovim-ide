@@ -17,6 +17,8 @@ local function keys(text) return { n = text } end
 local function try(text, otherwise)
   return src(function() if not pcall(vim.cmd.normal, { text, bang = true }) then vim.notify(otherwise) end end)
 end
+-- Comando di un plugin, presente solo nei progetti che lo usano.
+local function available(name) return function() return vim.fn.exists(":" .. name) == 2 end end
 local function selected(label, text) return { n = function() require("ide.editor").needs_selection(label)() end, v = text } end
 local function hub(name) return function() require("ide.github")[name]() end end
 local function run(name) return src(function() require("ide.run")[name]() end) end
@@ -217,6 +219,10 @@ M.menus = {
     end) },
     { "Containers and Recipes…", "Space o m", keys("<leader>om") },
     false,
+    { "Add Package…", "", function() require("ide.scaffold").add_package() end },
+    { "Spring Beans and Endpoints…", "", src(function() vim.cmd("SpringBoot") end), when = available("SpringBoot") },
+    { "Choose .NET Solution…", "", src(function() vim.cmd("Roslyn target") end), when = available("Roslyn") },
+    false,
     { "Language Tools", "Space c m", cmd("Mason") },
     { "Language Packs", ":LazyExtras", cmd("LazyExtras") },
     { "Plugins", "Space l", cmd("Lazy") },
@@ -289,10 +295,15 @@ local function title_at(pos)
   end
 end
 
+-- Voci di un menu, senza quelle che nel progetto aperto non servono.
+function M.items(name)
+  return vim.tbl_filter(function(item) return not item or not item.when or item.when() end, M.menus[name])
+end
+
 -- Apre il menu sotto il suo titolo, oppure nel punto del mouse.
 function M.open(name)
   local popup = require("ide.popup")
-  local items = M.menus[name]
+  local items = M.items(name)
   if not M.columns[name] then
     local pos = vim.fn.getmousepos()
     return popup.open(items, { name = name, row = math.max(1, pos.screenrow), col = pos.screencol - 1 })

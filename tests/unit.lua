@@ -57,9 +57,10 @@ suite("locked versions", function()
   check("language tools are listed", vim.tbl_count(tools) >= 40)
   for name, tool in pairs(tools) do
     check(name .. " has a version", type(tool.version) == "string" and tool.version ~= "")
-    check(name .. " needs a known program", tool.needs == nil or vim.tbl_contains({ "node", "python", "go", "java", "php" }, tool.needs))
+    check(name .. " needs a known program", tool.needs == nil or vim.tbl_contains({ "node", "python", "go", "java", "php", "composer", "dotnet" }, tool.needs))
   end
   for name, plugin in pairs(plugins) do check(name .. " has a commit", (plugin.commit or ""):match("^%x+$") ~= nil and #plugin.commit == 40) end
+  check("a tool can change on one system", { check_module.tools("linux_x64").netcoredbg.asset, check_module.tools("darwin_arm64").netcoredbg.asset.file }, { nil, "netcoredbg-osx-arm64.zip" })
   -- With no programs in PATH only the tools that need nothing are left.
   local names = check_module.usable()
   check("tools without their program are skipped", vim.tbl_contains(names, "gopls") or vim.tbl_contains(names, "pyright") or vim.tbl_contains(names, "jdtls"), false)
@@ -125,6 +126,11 @@ suite("tasks", function()
   check("WAR with Jetty", find("war")["Web Server (Jetty)"] ~= nil)
   write("gradle/build.gradle.kts", 'id("org.springframework.boot")')
   check("Spring Boot with Gradle", find("gradle")["Spring Boot"].cmd[2], "bootRun")
+  write("spring/src/main/resources/application-dev.properties", "")
+  write("spring/src/test/java/org/example/TestShopApplication.java", "")
+  local spring = find("spring")
+  check("Spring profile", vim.tbl_contains(spring["Spring Boot, profile dev"].cmd, "-Dspring-boot.run.profiles=dev"), true)
+  check("the Spring image needs Docker", spring["Spring Boot image"] == nil)
   write("rust/Cargo.toml", "[package]")
   check("Cargo", find("rust")["cargo test"].kind, "test")
   write("go/go.mod", "module x")
@@ -132,6 +138,17 @@ suite("tasks", function()
   check("Go commands", find("go")["go run server"].cmd, { "go", "run", "./cmd/server" })
   write("php/artisan", "")
   check("Laravel", find("php")["Laravel server"] ~= nil)
+  write("symfony/bin/console", "")
+  write("symfony/composer.json", '{ "require": { "symfony/framework-bundle": "*" }, "require-dev": { "phpunit/phpunit": "*" } }')
+  local symfony = find("symfony")
+  check("Symfony", { symfony["Symfony server"] ~= nil, symfony["Symfony routes"] ~= nil, symfony["PHPUnit"].kind }, { true, true, "test" })
+  write("net/Shop.slnx", '<Solution><Project Path="Api/Api.csproj" /><Project Path="Tests/Tests.csproj" /></Solution>')
+  write("net/Api/Api.csproj", '<Project Sdk="Microsoft.NET.Sdk.Web"><ItemGroup><PackageReference Include="Microsoft.EntityFrameworkCore.Design" /></ItemGroup></Project>')
+  write("net/Tests/Tests.csproj", '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>')
+  local net = find("net")
+  check(".NET", { net["dotnet run"] ~= nil, net["dotnet build"].kind, net["dotnet test"].kind }, { true, "build", "test" })
+  local migration = net["dotnet EF add migration…"]
+  check("the name of a migration goes after the word add", { migration.cmd[migration.at - 1], migration.cmd[migration.at] }, { "add", "--project" })
   write("make/Makefile", ".PHONY: all run test\nall: x\nrun:\n\t./x\ntest:\n\t./t\nx: x.c\n\tcc x.c\nNAME := value")
   local make = find("make")
   check("make targets", { make["make all"] ~= nil, make["make run"] ~= nil, make["make test"].kind, make["make x"] ~= nil, make["make NAME"] ~= nil }, { true, true, "test", false, false })
@@ -200,6 +217,70 @@ suite("conflicts", function()
   vim.api.nvim_win_set_cursor(0, { 10, 0 })
   conflict.jump(1)
   check("after the last one it starts again", vim.api.nvim_win_get_cursor(0)[1], 2)
+end)
+
+suite("templates", function()
+  local scaffold = require("ide.scaffold")
+  local function create(folder, label, name)
+    for _, kind in ipairs((scaffold.kinds(root .. "/" .. folder))) do
+      if kind and kind[1] == label then return kind[3](name, root .. "/" .. folder) end
+    end
+    return { "no template called " .. label }
+  end
+  write("templates/net/Shop/Shop.csproj", '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>')
+  write("templates/net/Shop/Models/Old.cs", "")
+  local lines, row = create("templates/net/Shop/Models", "C# Class…", "Order")
+  check("C# class with its namespace", { lines[1], lines[3], row }, { "namespace Shop.Models;", "public class Order", 5 })
+  check("API controller", vim.tbl_contains(create("templates/net/Shop/Models", "API Controller…", "OrderController"), "public class OrderController : ControllerBase"))
+  write("templates/f/Tool.fsproj", '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <Compile Include="Program.fs" />\n  </ItemGroup>\n</Project>')
+  check("F# module", create("templates/f", "F# Module…", "Numbers")[1], "module Tool.Numbers")
+  require("ide.dotnet").register_fsharp(write("templates/f/Numbers.fs", ""))
+  local project = table.concat(vim.fn.readfile(root .. "/templates/f/Tool.fsproj"), "\n")
+  check("a new F# file is compiled before the program", (project:find("Numbers.fs", 1, true) or math.huge) < project:find("Program.fs", 1, true))
+
+  write("templates/spring/pom.xml", "<project>spring-boot spring-boot-starter-data-jpa</project>")
+  write("templates/spring/src/main/java/org/example/shop/App.java", "")
+  local java = "templates/spring/src/main/java/org/example/shop"
+  lines = create(java, "Spring Repository…", "OrderRepository")
+  check("Spring repository", { lines[1], vim.tbl_contains(lines, "public interface OrderRepository extends JpaRepository<Order, Long> {") }, { "package org.example.shop;", true })
+  check("Spring controller address", vim.tbl_contains(create(java, "Spring REST Controller…", "OrderController"), '@RequestMapping("/order")'))
+  check("package of a test", scaffold.package_of(root .. "/templates/spring/src/test/java/org/example"), "org.example")
+
+  write("templates/php/composer.json", '{ "autoload": { "psr-4": { "Shop\\\\": "src/", "Shop\\\\Data\\\\": "data/" } } }')
+  write("templates/php/src/Models/Old.php", "")
+  write("templates/php/data/Old.php", "")
+  check("PHP namespace", create("templates/php/src/Models", "PHP Class…", "Order")[3], "namespace Shop\\Models;")
+  check("PHP namespace of another folder", scaffold.php_namespace(root .. "/templates/php/data"), "Shop\\Data")
+  check("no templates in other projects", { (scaffold.kinds(root .. "/py")) }, { (scaffold.kinds(root .. "/go")) })
+end)
+
+suite("indentation", function()
+  local editor = require("ide.editor")
+  local function indent(filetype, lines, project)
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.bo[buf].expandtab, vim.bo[buf].shiftwidth, vim.bo[buf].filetype = true, 2, filetype
+    if project then vim.b[buf].editorconfig = project end
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    editor.indent(buf)
+    return { vim.bo[buf].expandtab, vim.bo[buf].shiftwidth }
+  end
+  check("an empty C# file", indent("cs", {}), { true, 4 })
+  check("an empty JavaScript file", indent("javascript", {}), { true, 2 })
+  check("a Java file with tabs", indent("java", { "/**", " * Text", " */", "class A {", "\tint n;" }), { false, 4 })
+  check("a PHP file with two spaces", indent("php", { "<?php", "if (true) {", "  echo 1;" }), { true, 2 })
+  check("a JavaScript file with four spaces", indent("javascript", { "{", "    a" }), { true, 4 })
+  check("the project decides", indent("cs", {}, { indent_size = "2" }), { true, 2 })
+end)
+
+suite("running marks", function()
+  local dotnet = require("ide.dotnet")
+  write("marks/Lib/Lib.csproj", '<Project Sdk="Microsoft.NET.Sdk"></Project>')
+  write("marks/Tool/Tool.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><RootNamespace>Acme.Tool</RootNamespace></PropertyGroup></Project>')
+  write("marks/Window/Window.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType><UseWPF>true</UseWPF></PropertyGroup></Project>')
+  local function read(name) return dotnet.read(root .. "/marks/" .. name .. "/" .. name .. ".csproj") end
+  check("a library does not run", { read("Lib").runs, read("Tool").runs, read("Tool").namespace }, { false, true, "Acme.Tool" })
+  check("a Windows program runs only on Windows", dotnet.can_run(read("Window")), windows)
+  check("the project of a file", dotnet.project_of(root .. "/marks/Tool/Program.cs").name, "Tool")
 end)
 
 -- During the installation only lua/ide/check.lua downloads: a second download at the same time leaves parsers unfinished.

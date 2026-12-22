@@ -11,6 +11,6 @@ Icon=neovim-ide
 Terminal=false
 Categories=Development;IDE;TextEditor;
 Keywords=neovim;nvim;neovide;lazyvim;editor;code;codice;ide;
-MimeType=inode/directory;text/plain;text/markdown;text/x-python;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-go;text/rust;text/css;text/html;application/json;application/x-shellscript;application/x-php;application/sql;application/xml;application/yaml;application/toml;
+MimeType=inode/directory;text/plain;text/markdown;text/x-python;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-go;text/rust;text/css;text/html;application/json;application/x-shellscript;application/x-php;text/x-csharp;application/sql;application/xml;application/yaml;application/toml;
 StartupNotify=true
 StartupWMClass=neovide

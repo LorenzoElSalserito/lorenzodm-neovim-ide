@@ -68,13 +68,13 @@ git clone https://github.com/LorenzoElSalserito/lorenzodm-neovim-ide.git
 
 Then double click `install.cmd` on Windows, or run `bash install.sh` in the folder on Linux and macOS.
 
-You need an internet connection, about 6 GB of free space and some patience: it can take half an hour. Linux and macOS may ask for your password. At the end the installer checks everything and lists what is missing, if anything. You can run it again at any time.
+You need an internet connection, about 8 GB of free space and some patience: it can take half an hour. Linux and macOS may ask for your password. At the end the installer checks everything and lists what is missing, if anything. You can run it again at any time.
 
 These options change what it does. They work when you start it from the files:
 
 | Linux, macOS | Windows | Effect |
 |---|---|---|
-| `--minimal` | `-Minimal` | Skips Go, Java, Rust and PHP |
+| `--minimal` | `-Minimal` | Skips .NET, Go, Java, Rust and PHP |
 | `--config-only` | `-ConfigOnly` | Copies only the configuration and the launcher |
 
 ### What it installs
@@ -84,11 +84,14 @@ These options change what it does. They work when you start it from the files:
 | Editor | Neovim, Neovide, the JetBrainsMono Nerd Font, this configuration, the launcher |
 | Plugins | The versions in [`nvim/lazy-lock.json`](nvim/lazy-lock.json) |
 | Language tools | Servers, debuggers, formatters and linters, in the versions in [`nvim/tools-lock.json`](nvim/tools-lock.json) |
-| Languages | Python, Node.js, a C compiler, CMake, Go, Java, Maven, Rust, PHP, Composer |
+| Languages | Python, Node.js, a C compiler, CMake, .NET, Go, Java, Maven, Rust, PHP, Composer |
 | Command line tools | Git, GitHub CLI, LazyGit, ripgrep, fd, fzf, just, SQLite |
 
 - An existing Neovim configuration is moved to a backup folder next to the new one.
 - On Linux the programs come from your package manager (`apt`, `dnf`, `pacman` or `zypper`), from the official Neovim and Neovide releases and from [mise](https://mise.jdx.dev). On macOS they come from [Homebrew](https://brew.sh), on Windows from [Scoop](https://scoop.sh) without administrator rights.
+- C# and F# need .NET 10 or later. If you have an older .NET, the installer leaves it alone and tells you.
+- To stop PHP on a breakpoint you need Xdebug. On Linux the installer adds it, except on openSUSE. On Windows and macOS the editor tells you how to add it.
+- The editor switches off the usage data that the .NET command line sends. Set `DOTNET_CLI_TELEMETRY_OPTOUT` to `0` to keep it.
 - Neovide has no prebuilt program for Linux on ARM. Build it with `cargo install neovide`.
 
 ### 2. Open it
@@ -109,9 +112,21 @@ If something is missing, choose **Help > Check Installation**.
 
 ### Run and debug
 
-Run configurations come from the project: npm, Maven, Gradle, Go, Cargo, Python, Make, CMake, just, Docker Compose, VS Code tasks. Several can run together. The debugger has breakpoints with conditions, log points and watches, and it shows the values at the end of each line.
+Run configurations come from the project: npm, Maven, Gradle, .NET, Composer, Go, Cargo, Python, Make, CMake, just, Docker Compose, VS Code tasks. Several can run together. The debugger has breakpoints with conditions, log points and watches, and it shows the values at the end of each line.
 
 ![The debugger stopped on a line, with frames, variables and output below](screenshots/debug.png)
+
+### .NET, Spring and PHP
+
+| | |
+|---|---|
+| **.NET** | C#, F#, Visual Basic, Razor and Blazor. Solutions and projects, NuGet packages, Entity Framework migrations, `dotnet watch`, tests in the margin, debugger for programs, web apps and running processes |
+| **Spring** | Spring Boot with Maven or Gradle. Beans and web addresses of the project, completion in `application.properties` and `application.yml`, profiles, debugger |
+| **PHP** | Laravel and Symfony, with Blade and Twig pages, their commands as tasks, PHPUnit and Pest, PHPStan, Pint, Xdebug |
+
+In Razor and Blazor pages the debugger can stop on the wrong line inside an `async` method. In `.cs` files it stops where you ask.
+
+**File > New Project…** creates a project of any of these kinds. **File > New…** offers the files that fit the open project, for example an API controller, a Spring repository or a Laravel migration, with the right namespace or package. **Tools > Add Package…** adds a library.
 
 ### Tests
 
@@ -132,7 +147,7 @@ Commit, push, update, branches, history and stash have their own buttons and pan
 | **Code** | Completion, errors while you type, quick fixes, rename, extract, multiple cursors, local history |
 | **Files** | Markdown preview, databases, HTTP requests, terminal |
 | **Look** | Dark and light theme, zoom, font size, settings window |
-| **Languages** | Python, JavaScript, TypeScript, HTML, CSS, Java, C, C++, Go, Rust, PHP, SQL, Docker, JSON, YAML, TOML, Markdown |
+| **Languages** | Python, JavaScript, TypeScript, HTML, CSS, Java, C#, F#, Visual Basic, C, C++, Go, Rust, PHP, SQL, XML, Docker, JSON, YAML, TOML, Markdown |
 
 ## First keys
 

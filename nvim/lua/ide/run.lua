@@ -85,10 +85,23 @@ local function start(spec, done)
 end
 local function launch(cmd, cwd, name, env) start({ name = name, cmd = cmd, cwd = cwd, env = env, config = M.CURRENT }) end
 
+-- Aggiunge un pacchetto o esegue un comando del progetto, nel pannello Run.
+function M.start_task(cmd, argument, cwd)
+  local words = vim.list_extend(vim.deepcopy(cmd), vim.split(argument, "%s+"))
+  local fixed, changed = tasks.fix(table.concat(words, " "), cwd)
+  start({ name = table.concat(vim.list_extend({ cmd[1] == "dotnet" and "dotnet add package" or table.concat(cmd, " ") }, { argument }), " "), cmd = changed and fixed or win32 and vim.list_extend({ "cmd.exe", "/c" }, words) or words, cwd = cwd, notify = true })
+end
+
 function M.rerun()
   local task = shown()
   if task then return halt(task, function() task:restart(true) end) end
   if last then start(last) else M.run() end
+end
+
+-- Attività Spring Boot del progetto che contiene `dir`: un file di Spring da solo non si avvia.
+local function spring(dir)
+  local base = vim.fs.root(dir, { "mvnw", "gradlew", "pom.xml", "build.gradle", "build.gradle.kts" })
+  return base and vim.iter(tasks.find(base)):find(function(task) return task.name == "Spring Boot" end) or nil
 end
 
 function M.run_file()
@@ -102,7 +115,11 @@ function M.run_file()
     python = { python, path }, javascript = { "node", path }, typescript = { "node", "--import", "tsx", path },
     php = { "php", path }, ruby = { "ruby", path }, lua = { "lua", path }, sh = { "bash", path },
   }
-  if ft == "java" and root("pom.xml") then
+  if ft == "cs" or ft == "fsharp" or ft == "vb" or ft == "razor" then
+    return require("ide.dotnet").command(path, function(cmd, cwd) launch(win32 and vim.list_extend({ "cmd.exe", "/c" }, cmd) or cmd, cwd, name) end)
+  elseif (ft == "java" or ft == "kotlin") and spring(dir) then
+    return M.launch(spring(dir))
+  elseif ft == "java" and root("pom.xml") then
     return launch(win32 and { "cmd.exe", "/c", "mvn.cmd", "compile", "exec:java" } or { "mvn", "compile", "exec:java" }, root("pom.xml"), name)
   elseif ft == "java" then
     return launch({ "java", path }, dir, name)
@@ -208,8 +225,23 @@ function M.launch(item, confirmed)
       M.launch(item, vim.tbl_extend("force", confirmed, { bump = true }))
     end)
   end
+  if item.erases and not confirmed.erases then
+    return ask("Delete the data?", ("“%s” deletes everything in the database of this project and creates it again."):format(item.name), "Delete and Run", function()
+      M.launch(item, vim.tbl_extend("force", confirmed, { erases = true }))
+    end)
+  end
   if tasks.missing_packages(item) and not confirmed.packages then
     return M.install(item, function() M.launch(item, vim.tbl_extend("force", confirmed, { packages = true })) end)
+  end
+  if item.ask then
+    return vim.ui.input({ prompt = item.ask .. ": " }, function(text)
+      if not text or not text:find("%S") then return end
+      -- Le parole si aggiungono in fondo al comando, o nel punto indicato.
+      local ready, at = vim.deepcopy(item), item.at or #item.cmd + 1
+      for index, word in ipairs(vim.split(vim.trim(text), "%s+")) do table.insert(ready.cmd, at + index - 1, word) end
+      ready.ask, ready.name = nil, item.name:gsub("…$", "") .. ": " .. vim.trim(text)
+      M.launch(ready, confirmed)
+    end)
   end
   if item.broken then M.warn_broken(item.broken) end
   if not tasks.copied(item) then return begin(item) end
@@ -230,7 +262,7 @@ end
 function M.install(item, continue)
   local installer
   for _, task in ipairs(tasks.find(item.root)) do
-    if task.installs and task.cwd == item.cwd then installer = installer or task end
+    if task.installs and task.cwd == item.cwd and (task.manager == "composer") == (item.vendor ~= nil) then installer = installer or task end
   end
   if not installer then return continue() end
   ask("Install the packages first?", "The packages this project needs are not installed yet.", "Install and Run", function()
@@ -300,6 +332,50 @@ local function debug_native(ft)
   if not ok then vim.notify("Could not start the compiler. Check that it is installed.\n" .. tostring(err), vim.log.levels.ERROR) end
 end
 
+-- Java: i programmi si chiedono al server in quel momento. All'apertura del progetto l'elenco è ancora vuoto.
+M.java_ready = {}
+local function debug_java(tries)
+  local buf = vim.api.nvim_get_current_buf()
+  local client = vim.lsp.get_clients({ bufnr = buf, name = "jdtls" })[1]
+  local note = { id = "ide_java", title = "Java" }
+  if not client or not M.java_ready[client.config.root_dir or ""] then
+    -- Prima di allora mancano le librerie, e il programma si fermerebbe con un errore.
+    tries = tries or 0
+    if tries == 0 then vim.notify("Java is loading the project. The program starts as soon as it is ready.", vim.log.levels.INFO, vim.tbl_extend("force", note, { timeout = 8000 })) end
+    if tries >= 240 then return vim.notify("Java did not finish loading the project. Look at Problems, or open the file again.", vim.log.levels.WARN, note) end
+    return vim.defer_fn(function() if vim.api.nvim_get_current_buf() == buf then debug_java(tries + 1) end end, 500)
+  end
+  local path = vim.fs.normalize(vim.api.nvim_buf_get_name(buf))
+  local prefix = require("ide.scaffold").package_of(vim.fs.dirname(path))
+  local class = (prefix and prefix .. "." or "") .. vim.fs.basename(path):gsub("%.java$", "")
+
+  local function start()
+    if vim.api.nvim_get_current_buf() ~= buf then return end
+    require("jdtls.dap").fetch_main_configs({}, vim.schedule_wrap(function(list)
+      list = vim.tbl_filter(function(config) return config.request == "launch" end, list or {})
+      if #list == 0 then return vim.notify("No program with a main method was found in this project", vim.log.levels.WARN, note) end
+      local function go(config)
+        if not config then return end
+        -- Il programma scrive nel pannello Debug.
+        config.console = "internalConsole"
+        require("dap").run(config, { filetype = "java" })
+      end
+      for _, config in ipairs(list) do if config.mainClass == class then return go(config) end end
+      if #list == 1 then return go(list[1]) end
+      vim.ui.select(list, { prompt = "Program to Debug", format_item = function(config) return config.mainClass end }, go)
+    end))
+  end
+
+  -- Il server risponde a questa richiesta solo dopo aver caricato le librerie e compilato tutto.
+  -- 0 = fallita, 1 = riuscita, 2 = ci sono errori, 3 = annullata.
+  client:request("java/buildWorkspace", false, vim.schedule_wrap(function(_, status)
+    if status ~= 2 then return start() end
+    vim.ui.select({ "Debug anyway", "Show the problems" }, { prompt = "The project has errors" }, function(choice)
+      if choice == "Debug anyway" then start() elseif choice then vim.cmd("Trouble diagnostics open focus=true") end
+    end)
+  end), buf)
+end
+
 -- Senza domande quando il file aperto basta. Con `ask`, o con un launch.json nel progetto, si sceglie dall'elenco.
 function M.debug(ask)
   local dap = require("dap")
@@ -308,6 +384,9 @@ function M.debug(ask)
   local ft = vim.bo.filetype
   if ask ~= true and not vim.uv.fs_stat(vim.fn.getcwd() .. "/.vscode/launch.json") then
     if ft == "c" or ft == "cpp" then return debug_native(ft) end
+    if ft == "cs" or ft == "fsharp" or ft == "vb" or ft == "razor" then return require("ide.dotnet").debug(vim.api.nvim_buf_get_name(0)) end
+    if ft == "java" and package.loaded["jdtls"] then return debug_java() end
+    if ft == "php" then return require("ide.php").debug(vim.api.nvim_buf_get_name(0)) end
     if ft == "rust" and vim.fn.exists(":RustLsp") == 2 then return vim.cmd.RustLsp("debuggables") end
     for _, config in ipairs(dap.configurations[ft] or {}) do
       if config.request == "launch" and config.program == "${file}" and not config.args and not config.mode then return dap.run(config, { filetype = ft }) end
@@ -406,7 +485,11 @@ local marks = {
   rust = { { "^%s*fn%s+main%s*%(", "main" }, { "^%s*pub%s+fn%s+main%s*%(", "main" }, { "^%s*#%[.*test%]", "test" } },
   c = { { "^%s*int%s+main%s*%(", "main" } },
   cpp = { { "^%s*int%s+main%s*%(", "main" }, { "^%s*auto%s+main%s*%(", "main" } },
-  php = { { "function%s+test%w*%s*%(", "test" }, { "^%s*#%[Test%]", "test" } },
+  php = { { "function%s+test[%w_]*%s*%(", "test" }, { "^%s*#%[Test%]", "test" }, { "^%s*test%s*%(", "test" }, { "^%s*it%s*%(", "test" } },
+  kotlin = { { "^%s*fun%s+main%s*%(", "main" }, { "^%s*@Test", "test" }, { "^%s*@ParameterizedTest", "test" } },
+  cs = { { "static%s+.*%f[%w]Main%s*%(", "main" }, { "^%s*%[Fact[%](]", "test" }, { "^%s*%[Theory[%](]", "test" }, { "^%s*%[Test[%](]", "test" }, { "^%s*%[TestCase[%](]", "test" }, { "^%s*%[TestMethod[%](]", "test" }, { "^%s*%[DataTestMethod[%](]", "test" } },
+  fsharp = { { "^%s*%[<EntryPoint>%]", "main" }, { "^%s*%[<Fact", "test" }, { "^%s*%[<Theory", "test" }, { "^%s*%[<Test", "test" } },
+  vb = { { "^%s*%a*%s*[Ss]hared%s+[Ss]ub%s+Main", "main" }, { "^%s*[Ss]ub%s+Main", "main" }, { "^%s*<Fact", "test" }, { "^%s*<Test", "test" } },
   javascript = { { "^%s*test%s*%(", "test" }, { "^%s*it%s*%(", "test" }, { "^%s*describe%s*%(", "test" } },
 }
 marks.typescript, marks.javascriptreact, marks.typescriptreact = marks.javascript, marks.javascript, marks.javascript
@@ -416,12 +499,22 @@ function M.mark(buf)
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   local patterns = marks[vim.bo[buf].filetype]
   if not patterns or vim.bo[buf].buftype ~= "" or vim.api.nvim_buf_line_count(buf) > 20000 then return end
-  for row, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+  local found
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  for row, line in ipairs(lines) do
     for _, pattern in ipairs(patterns) do
       if line:find(pattern[1]) then
         vim.api.nvim_buf_set_extmark(buf, ns, row - 1, 0, { sign_text = "\u{eb2c}", sign_hl_group = "IdeRunMark", priority = 15 })
+        found = true
         break
       end
+    end
+  end
+  -- C# senza Main: il programma comincia dalla prima istruzione di Program.cs.
+  if found or vim.bo[buf].filetype ~= "cs" or not vim.api.nvim_buf_get_name(buf):find("[/\\]Program%.cs$") then return end
+  for row, line in ipairs(lines) do
+    if line:find("%S") and not line:find("^\239?\187?\191?%s*using%s+[%w_.]+;") and not line:find("^%s*//") and not line:find("^#") then
+      return vim.api.nvim_buf_set_extmark(buf, ns, row - 1, 0, { sign_text = "\u{eb2c}", sign_hl_group = "IdeRunMark", priority = 15 })
     end
   end
 end

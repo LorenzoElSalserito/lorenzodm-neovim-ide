@@ -33,6 +33,54 @@ end
 local Editor = {}
 Editor.__index = Editor
 local serial = 0
+-- An editor that does not answer for a minute is stuck: it is closed, its test fails, and the next one starts.
+local LIMIT = 60000
+-- Every program the editor starts or waits for is written to a file. It is shown only for a stuck editor: the last line tells where.
+local TRACE = [[
+  local file, began = assert(io.open(..., "a")), vim.uv.hrtime()
+  local function note(name, value)
+    local text = type(value) == "table" and table.concat(vim.tbl_map(tostring, value), " ") or tostring(value)
+    file:write(("%d ms  %s  %s\n"):format((vim.uv.hrtime() - began) / 1e6, name, text:gsub("%s+", " "):sub(1, 200)))
+    file:flush()
+  end
+  local system = vim.system
+  vim.system = function(command, ...)
+    note("start", command)
+    local job = system(command, ...)
+    local wait = job.wait
+    job.wait = function(...)
+      note("wait for", command)
+      local result = wait(...)
+      note("finished", command)
+      return result
+    end
+    return job
+  end
+  for name, argument in pairs({ jobstart = 1, serverstart = 1, sockconnect = 2, rpcrequest = 2, system = 1, jobwait = 1 }) do
+    local call = vim.fn[name]
+    vim.fn[name] = function(...)
+      note(name, (select(argument, ...)))
+      local result = call(...)
+      note(name .. " done", "")
+      return result
+    end
+  end]]
+function Editor:request(...)
+  local timer, stuck = assert(vim.uv.new_timer()), false
+  timer:start(LIMIT, 0, function()
+    stuck = true
+    vim.uv.kill(self.pid, "sigkill")
+  end)
+  local result = vim.F.pack_len(pcall(vim.rpcrequest, self.channel, ...))
+  timer:stop()
+  timer:close()
+  if result[1] then return unpack(result, 2, result.n) end
+  if not stuck then error(result[2], 0) end
+  local lines = vim.fn.filereadable(self.trace) == 1 and vim.fn.readfile(self.trace) or {}
+  io.stdout:write("      Stuck. The last things it did:\n        " .. table.concat(vim.list_slice(lines, math.max(1, #lines - 25)), "\n        ") .. "\n")
+  error(("The editor did not answer for %d seconds"):format(LIMIT / 1000), 0)
+end
+local current
 local function open(folder, file, state)
   serial = serial + 1
   local self = setmetatable({ state = state or path("state-" .. serial) }, Editor)
@@ -46,12 +94,14 @@ local function open(folder, file, state)
   local cmd = { vim.v.progpath, "--headless", "--listen", address }
   if file then cmd[#cmd + 1] = file end
   self.job = vim.fn.jobstart(cmd, { cwd = path(folder), env = env })
+  self.pid, self.trace, current = vim.fn.jobpid(self.job), path("trace-" .. serial), self
   vim.wait(20000, function()
     local ok, channel = pcall(vim.fn.sockconnect, "pipe", address, { rpc = true })
     self.channel = ok and channel or nil
     return ok and channel > 0
   end, 100)
   assert(self.channel, "Neovim did not start")
+  self:request("nvim_exec_lua", TRACE, { self.trace })
   -- Without a real window the event that completes the start is sent by hand.
   self:lua([[vim.o.columns, vim.o.lines = 170, 45 vim.api.nvim_exec_autocmds("UIEnter", {})]])
   assert(self:wait([[return package.loaded["ide"] ~= nil and vim.o.tabline ~= ""]], 30000), "The window did not appear")
@@ -59,14 +109,14 @@ local function open(folder, file, state)
   return self
 end
 function Editor:lua(code, ...)
-  if vim.rpcrequest(self.channel, "nvim_get_mode").blocking then
-    vim.rpcrequest(self.channel, "nvim_input", "<Esc>")
+  if self:request("nvim_get_mode").blocking then
+    self:request("nvim_input", "<Esc>")
     sleep(100)
   end
-  return vim.rpcrequest(self.channel, "nvim_exec_lua", code, { ... })
+  return self:request("nvim_exec_lua", code, { ... })
 end
 function Editor:keys(keys, pause)
-  vim.rpcrequest(self.channel, "nvim_input", keys)
+  self:request("nvim_input", keys)
   sleep(pause or 350)
 end
 function Editor:wait(code, timeout)
@@ -102,7 +152,7 @@ function Editor:find(text, from_row)
 end
 function Editor:mouse(row, col, button)
   for _, action in ipairs({ "press", "release" }) do
-    vim.rpcrequest(self.channel, "nvim_input_mouse", button or "left", action, "", 0, row, col)
+    self:request("nvim_input_mouse", button or "left", action, "", 0, row, col)
     sleep(80)
   end
   sleep(400)
@@ -141,7 +191,7 @@ write("app/conflict.txt", "before\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> 
 write("app/keys.txt", "one\ntwo\nthree")
 write("projects/.keep", "")
 
-local tests, order = {}, { "start", "menu", "panels", "keys", "settings", "markdown", "file", "conflict", "git", "run", "debug", "language", "java", "session" }
+local tests, order = {}, { "start", "menu", "panels", "helpers", "keys", "settings", "markdown", "file", "conflict", "git", "run", "debug", "language", "java", "dotnet", "spring", "php", "session" }
 
 function tests.start()
   local editor = open("app", "hello.js")
@@ -183,6 +233,39 @@ function tests.panels()
     check(name .. " closes", not vim.tbl_contains(editor:windows(), filetype), editor:windows())
   end
   editor:close()
+end
+
+-- A helper program that never answers must not freeze the editor. The silent program is Neovim itself: it is on every computer.
+function tests.helpers()
+  write("rust/Cargo.toml", '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"')
+  write("rust/src/lib.rs", "pub fn one() -> i32 {\n    1\n}")
+  write("rust/notes.txt", "notes")
+  local replace = [[
+    local kind = ...
+    local silent = { vim.v.progpath, "--headless", "-u", "NONE", "-i", "NONE", "-c", "sleep 40", "-c", "qall!" }
+    _G.replaced = 0
+    local start, system = vim.fn.jobstart, vim.system
+    vim.fn.jobstart = function(command, options)
+      local match = kind == "helper" and type(command) == "table" and vim.tbl_contains(command, "--embed")
+      if match then replaced = replaced + 1 end
+      return start(match and silent or command, options)
+    end
+    vim.system = function(command, options, done)
+      local match = kind == "cargo" and command[1] == "cargo"
+      if match then replaced = replaced + 1 end
+      return system(match and silent or command, options, done)
+    end]]
+  for _, name in ipairs({ "helper", "cargo" }) do
+    if name == "helper" or vim.fn.executable("cargo") == 1 then
+      local editor = open("rust", "notes.txt")
+      editor:lua(replace, name)
+      local began = vim.uv.hrtime()
+      editor:lua([[require("ide.tools").show("tests")]])
+      local seconds = (vim.uv.hrtime() - began) / 1e9
+      check(("the Tests panel opens with a silent %s program"):format(name), editor:shows("neotest-summary") and editor:lua([[return replaced]]) > 0 and seconds < 20, { seconds = seconds, replaced = editor:lua([[return replaced]]) })
+      editor:close()
+    end
+  end
 end
 
 function tests.keys()
@@ -311,6 +394,137 @@ function tests.java()
   editor:close()
 end
 
+local STOPPED = [[local session = require("dap").session() local frame = session and session.current_frame return frame ~= nil and frame.line == %d]]
+-- True if a text is in one of the Debug windows.
+local DEBUG_OUTPUT = [[for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.bo[buf].filetype:find("^dap") and table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find(%q, 1, true) then return true end
+end]]
+
+function tests.dotnet()
+  local ok, version = pcall(function() return vim.system({ "dotnet", "--version" }, { text = true, cwd = root }):wait(20000).stdout end)
+  local major = ok and tonumber((version or ""):match("^(%d+)%."))
+  if not major or major < 10 then return check("skipped: .NET 10 or later is not installed", true) end
+  write("net/Shop/Shop.csproj", ('<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net%d.0</TargetFramework>\n    <ImplicitUsings>enable</ImplicitUsings>\n  </PropertyGroup>\n</Project>'):format(major))
+  write("net/Shop/Program.cs", 'int total = 0;\nfor (int i = 1; i <= 3; i++) total += i;\nConsole.WriteLine($"total {total}");')
+  write("net/Shop.slnx", '<Solution>\n  <Project Path="Shop/Shop.csproj" />\n</Solution>')
+  local editor = open("net", "Shop/Program.cs")
+  check("C# server", editor:wait([[local c = vim.lsp.get_clients({ bufnr = 0, name = "roslyn" })[1] return c ~= nil and c.initialized]], 60000))
+  editor:lua([[vim.api.nvim_buf_set_lines(0, -1, -1, false, { 'int wrong = "text";' })]])
+  check("reports a mistake", editor:wait([[return #vim.diagnostic.get(0, { severity = 1 }) > 0]], 90000))
+  editor:lua([[vim.cmd("edit!")]])
+  editor:lua([[vim.ui.input = function(_, done) done("Order") end require("ide.editor").new()]])
+  sleep(600)
+  editor:click("C# Class")
+  local ready = editor:wait([[return vim.fs.basename(vim.api.nvim_buf_get_name(0)) == "Order.cs"]])
+  local lines = editor:text()
+  check("C# class with its namespace", ready and lines[1] == "namespace Shop;", lines)
+  editor:keys("<Esc>")
+  editor:lua([[vim.cmd("silent write") vim.cmd.edit("Shop/Program.cs") vim.api.nvim_win_set_cursor(0, { 3, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  check("stops on the breakpoint", editor:wait(STOPPED:format(3), 90000))
+  editor:keys("<F9>")
+  check("F9 runs to the end", editor:wait(DEBUG_OUTPUT:format("total 6"), 20000))
+  editor:close()
+end
+
+function tests.spring()
+  if vim.fn.executable("java") == 0 or vim.fn.executable("mvn") == 0 then return check("skipped: Java or Maven is not installed", true) end
+  write("spring/pom.xml", [[<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.2.1</version>
+    <relativePath/>
+  </parent>
+  <groupId>org.example</groupId>
+  <artifactId>shop</artifactId>
+  <version>1</version>
+  <properties>
+    <java.version>17</java.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+  </dependencies>
+</project>]])
+  write("spring/src/main/resources/application.properties", "server.port=0")
+  write("spring/src/main/java/org/example/shop/ShopApplication.java", [[package org.example.shop;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@SpringBootApplication
+@RestController
+public class ShopApplication {
+    @GetMapping("/orders")
+    public String orders() {
+        return "none";
+    }
+
+    public static void main(String[] args) {
+        SpringApplication.run(ShopApplication.class, args);
+    }
+}]])
+  local editor = open("spring", "src/main/java/org/example/shop/ShopApplication.java")
+  check("Spring server", editor:wait([[local c = vim.lsp.get_clients({ name = "spring-boot" })[1] return c ~= nil and c.initialized]], 90000))
+  -- The first time Maven downloads Spring.
+  editor:lua([[
+    _G.found = false
+    local function ask()
+      local client = vim.lsp.get_clients({ name = "spring-boot" })[1]
+      if not client or _G.found then return end
+      client:request("workspace/symbol", { query = "@/" }, function(_, list)
+        for _, item in ipairs(list or {}) do _G.found = _G.found or item.name:find("/orders", 1, true) ~= nil end
+        vim.defer_fn(ask, 1000)
+      end)
+    end
+    ask()]])
+  check("finds the address of the program", editor:wait([[return _G.found]], 180000))
+  editor:lua([[vim.api.nvim_win_set_cursor(0, { 17, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  check("stops on the breakpoint", editor:wait(STOPPED:format(17), 120000))
+  editor:keys("<F9>")
+  check("Spring starts", editor:wait(DEBUG_OUTPUT:format("Started ShopApplication"), 40000))
+  editor:lua([[require("ide.run").stop()]])
+  check("stops", editor:wait([[return require("dap").session() == nil]], 15000))
+  editor:close()
+end
+
+function tests.php()
+  if vim.fn.executable("php") == 0 then return check("skipped: PHP is not installed", true) end
+  write("php/composer.json", '{ "name": "example/shop", "autoload": { "psr-4": { "Shop\\\\": "src/" } } }')
+  write("php/sum.php", '<?php\n\n$total = 0;\nforeach ([1, 2, 3] as $number) {\n    $total += $number;\n}\necho "total $total";')
+  write("php/src/Old.php", "<?php\n\nnamespace Shop;\n\nclass Old\n{\n}")
+  local editor = open("php", "sum.php")
+  check("PHP server", editor:wait([[local c = vim.lsp.get_clients({ bufnr = 0, name = "phpactor" })[1] return c ~= nil and c.initialized]], 60000))
+  editor:lua([[require("ide.run").run_file()]])
+  check("the program runs", editor:wait([[
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.bo[buf].buftype == "terminal" and table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find("total 6", 1, true) then return true end
+    end]], 20000))
+  editor:lua([[vim.api.nvim_set_current_win(require("ide.tools").editor_win()) vim.cmd.edit("src/Old.php") vim.ui.input = function(_, done) done("Order") end require("ide.editor").new()]])
+  sleep(600)
+  editor:click("PHP Class")
+  local ready = editor:wait([[return vim.fs.basename(vim.api.nvim_buf_get_name(0)) == "Order.php"]])
+  local lines = editor:text()
+  check("PHP class with its namespace", ready and lines[3] == "namespace Shop;", lines)
+  editor:keys("<Esc>")
+  local loaded = vim.system({ "php", "-d", "display_errors=0", "-d", "display_startup_errors=0", "-d", "zend_extension=xdebug", "-m" }, { text = true }):wait(20000)
+  if not (loaded.stdout or ""):lower():find("xdebug", 1, true) then
+    check("skipped: Xdebug is not installed", true)
+  else
+    editor:lua([[vim.cmd("silent write") vim.cmd.edit("sum.php") vim.api.nvim_win_set_cursor(0, { 7, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+    check("stops on the breakpoint", editor:wait(STOPPED:format(7), 30000))
+    editor:keys("<F9>")
+    check("F9 runs to the end", editor:wait([[return require("dap").session() == nil]], 15000))
+  end
+  editor:close()
+end
+
 function tests.debug()
   write("python/program.py", "def add(a, b):\n    total = a + b\n    return total\n\n\nvalue = add(1, 2)\nprint(value)")
   local editor = open("python", "program.py")
@@ -351,7 +565,10 @@ for _, name in ipairs(order) do
     group = name
     io.stdout:write(name .. "\n")
     local ok, message = pcall(tests[name])
-    if not ok then check("runs to the end", false, message) end
+    if not ok then
+      check("runs to the end", false, message)
+      if current then vim.fn.jobstop(current.job) end
+    end
   end
 end
 vim.fn.delete(root, "rf")
