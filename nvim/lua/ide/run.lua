@@ -376,6 +376,28 @@ function M.reload_java()
   again()
 end
 
+-- Alla prima richiesta di librerie il server di Java prepara un elenco, e chi lo consulta in quell'istante lo trova vuoto:
+-- riceve un errore e il debug non parte. Capita quando chiede anche un'altra parte dell'editor, o con più programmi nel progetto.
+-- Qui si fa una richiesta sola e la si ripete finché riesce. Se l'errore è vero, resta e lo mostra la richiesta successiva.
+function M.prepare_java(client, buf, done, pause)
+  local function ask(command, arguments, reply)
+    client:request("workspace/executeCommand", { command = command, arguments = arguments }, vim.schedule_wrap(reply), buf)
+  end
+  ask("vscode.java.resolveMainClass", nil, function(_, programs)
+    local program = type(programs) == "table" and programs[1]
+    if not program then return done() end
+    local tries = 0
+    local function try()
+      tries = tries + 1
+      ask("vscode.java.resolveClasspath", { program.mainClass, program.projectName }, function(err)
+        if err and tries < 10 then return vim.defer_fn(try, pause or 300) end
+        done()
+      end)
+    end
+    try()
+  end)
+end
+
 -- Java: i programmi si chiedono al server in quel momento. All'apertura del progetto l'elenco è ancora vuoto.
 M.java_ready = {}
 local function debug_java(tries)
@@ -393,7 +415,7 @@ local function debug_java(tries)
   local prefix = require("ide.scaffold").package_of(vim.fs.dirname(path))
   local class = (prefix and prefix .. "." or "") .. vim.fs.basename(path):gsub("%.java$", "")
 
-  local function start()
+  local function launch()
     if vim.api.nvim_get_current_buf() ~= buf then return end
     require("jdtls.dap").fetch_main_configs({}, vim.schedule_wrap(function(list)
       list = vim.tbl_filter(function(config) return config.request == "launch" end, list or {})
@@ -409,6 +431,7 @@ local function debug_java(tries)
       vim.ui.select(list, { prompt = "Program to Debug", format_item = function(config) return config.mainClass end }, go)
     end))
   end
+  local function start() M.prepare_java(client, buf, launch) end
 
   -- Il server risponde a questa richiesta solo dopo aver caricato le librerie e compilato tutto.
   -- 0 = fallita, 1 = riuscita, 2 = ci sono errori, 3 = annullata.

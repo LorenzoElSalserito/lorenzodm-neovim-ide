@@ -348,6 +348,29 @@ suite("Java versions", function()
   check("no Java in the folder", { jdk(root) == nil, jdk("") == nil }, { true, true })
 end)
 
+-- For a moment, at its first request, the Java server answers that it does not know the libraries. Asking again is enough.
+suite("Java debugger", function()
+  local function prepare(failures, programs)
+    local asked, finished = {}, 0
+    local client = {}
+    function client:request(method, params, reply)
+      asked[#asked + 1] = method == "workspace/executeCommand" and params.command:match("[^.]+$") or method
+      if asked[#asked] == "resolveMainClass" then return reply(nil, programs or { { mainClass = "org.example.Shop", projectName = "shop" } }) end
+      asked[#asked] = asked[#asked] .. " " .. table.concat(params.arguments, " ")
+      failures = failures - 1
+      reply(failures >= 0 and { message = "not ready" } or nil, {})
+    end
+    require("ide.run").prepare_java(client, 0, function() finished = finished + 1 end, 1)
+    vim.wait(1000, function() return finished > 0 end, 2)
+    vim.wait(10)
+    return { asked[2], #asked, finished }
+  end
+  check("asks for the libraries of a program", prepare(0), { "resolveClasspath org.example.Shop shop", 2, 1 })
+  check("asks again after an error", prepare(3), { "resolveClasspath org.example.Shop shop", 5, 1 })
+  check("goes on if the error remains", prepare(1000), { "resolveClasspath org.example.Shop shop", 11, 1 })
+  check("goes on without programs", prepare(0, {}), { nil, 1, 1 })
+end)
+
 -- During the installation only lua/ide/check.lua downloads: a second download at the same time leaves parsers unfinished.
 suite("installation", function()
   local function options(name, setup)
