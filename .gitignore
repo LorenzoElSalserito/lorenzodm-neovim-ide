@@ -3,7 +3,3 @@
 *.log
 *.swp
 .DS_Store
-
-# Packages built by packaging/build.py
-/dist/
-__pycache__/

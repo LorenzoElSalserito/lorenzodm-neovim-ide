@@ -37,6 +37,8 @@ return {
     "LazyVim/LazyVim",
     opts = {
       colorscheme = "jb",
+      -- Dopo un aggiornamento LazyVim aprirebbe le sue novità sopra la finestra, e riscriverebbe lazyvim.json.
+      news = { lazyvim = false, neovim = false },
       icons = { dap = { Breakpoint = { "\u{f111} ", "IdeBreakpoint" }, BreakpointCondition = { "\u{f059} ", "IdeBreakpoint" } } },
     },
   },

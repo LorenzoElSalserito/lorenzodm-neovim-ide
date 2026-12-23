@@ -10,19 +10,5 @@ The icon is derived from the Neovide icon
 (https://github.com/neovide/neovide), MIT License,
 Copyright (c) Neovide Contributors.
 
-Neovim, Neovide, the plugins, the syntax parsers and the JetBrains Mono Nerd
-Font are separate works and keep their own licenses. The installation script
-downloads them from their own projects. The packages (deb, rpm, exe, dmg)
-contain them: the file LICENSES.md in each package lists them all, with the
-address of the exact version and the place of every license text.
-
-These plugins in the packages are under the GNU licenses. They are included as
-source code, without changes and without the folders of their tests:
-GPL 3.0: cmake-tools.nvim, nvim-dap, nvim-dap-python, nvim-dap-virtual-text,
-nvim-jdtls, nvim-lint. GPL 2.0: rustaceanvim. AGPL 3.0: mason-nvim-dap.
-
-The package for Windows also has two files of the Microsoft Visual C++ Runtime,
-which Neovim needs. Microsoft allows programs to include them.
-
-The language tools are not in the packages. They are downloaded from their own
-projects and keep their own licenses.
+Neovim, Neovide, the plugins, the language tools and the fonts are downloaded
+from their own projects during the installation and keep their own licenses.

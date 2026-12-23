@@ -112,7 +112,7 @@ function M.terminal(cmd, opts)
   opts = opts or {}
   local buf
   buf = start(cmd or vim.o.shell, {
-    ft = "ide_terminal", label = opts.label or "Local", cwd = opts.cwd or vim.fn.getcwd(), env = require("ide.bundle").terminal(opts.env), focus = true,
+    ft = "ide_terminal", label = opts.label or "Local", cwd = opts.cwd or vim.fn.getcwd(), env = opts.env, focus = true,
     on_exit = function(code)
       if opts.on_exit then opts.on_exit(code) end
       if code == 0 or not opts.label then M.close_terminal(buf) end

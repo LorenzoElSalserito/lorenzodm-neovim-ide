@@ -1,13 +1,14 @@
 # Installs Neovim IDE on Windows: programs, font, languages, configuration, shortcut, plugins and language tools.
-# It asks no questions and only installs what is missing. An existing Neovim configuration is moved to a backup folder.
+# It asks no questions. It installs what is missing and updates what comes from Scoop: run it again whenever you want the newest versions.
+# An existing Neovim configuration is moved to a backup folder.
 # No administrator needed: the programs come from Scoop, in the home folder.
 #
 # From the repository:   double click install.cmd, or: powershell -ExecutionPolicy Bypass -File .\install.ps1
 # With a single line:    irm https://raw.githubusercontent.com/LorenzoElSalserito/lorenzodm-neovim-ide/main/install.ps1 | iex
 #   -Minimal      without .NET, Go, Java, Rust and PHP
 #   -ConfigOnly   configuration and shortcut only
-#   -Languages    languages and command line tools only (used by the package)
-param([switch]$Minimal, [switch]$ConfigOnly, [switch]$Languages)
+#   -Tested       plugins and language tools in the versions tested together, and no update of the other programs
+param([switch]$Minimal, [switch]$ConfigOnly, [switch]$Tested)
 $ErrorActionPreference = 'Stop'
 
 # Started with the single line: download the repository and go on from there.
@@ -52,6 +53,18 @@ function Install-Scoop {
     $env:PATH = "$HOME\scoop\shims;$env:PATH"
 }
 
+# Updates the programs of the list that come from Scoop.
+function Update-Programs($names) {
+    $ours = @($names | Where-Object { Test-Path "$HOME\scoop\apps\$_\current" })
+    if (-not $ours) { return }
+    Write-Host "   Updating with Scoop: $ours"
+    # The package of Java changes JAVA_HOME: put back the value that was there.
+    $userHome, $processHome = [Environment]::GetEnvironmentVariable('JAVA_HOME', 'User'), $env:JAVA_HOME
+    try { Invoke-Scoop update; Invoke-Scoop update @ours } catch { Write-Host "   $_" }
+    [Environment]::SetEnvironmentVariable('JAVA_HOME', $userHome, 'User')
+    $env:JAVA_HOME = $processHome
+}
+
 # PHP from Scoop starts with every extension switched off, and Composer, Laravel and Symfony need some of them.
 function Enable-PhpExtensions {
     $folder = Join-Path $HOME 'scoop\apps\php\current'
@@ -75,9 +88,10 @@ function Install-Programs {
     if (-not $Minimal) {
         $programs += @(@('dotnet', 'dotnet-sdk'), @('go', 'go'), @('java', 'java/temurin25-jdk'), @('mvn', 'maven'), @('cargo', 'rustup'), @('php', 'php'), @('composer', 'composer'))
     }
-    if ($Languages) { $programs = $programs | Where-Object { $_[0] -notin 'nvim', 'neovide' } }
     # Scoop needs Git to add the other buckets.
     if (-not (Test-Tool git)) { Invoke-Scoop install git }
+    # Before the installation: what is installed below is already new.
+    if (-not $Tested) { Update-Programs (@($programs | ForEach-Object { $_[1] -replace '^.*/', '' }) + 'JetBrainsMono-NF' + 'temurin25-jdk' | Select-Object -Unique) }
     foreach ($bucket in 'extras', 'nerd-fonts', 'java') { Invoke-Scoop bucket add $bucket }
     foreach ($program in $programs) {
         # Windows has a fake python that opens the Store: it does not count.
@@ -87,7 +101,7 @@ function Install-Programs {
         try { Invoke-Scoop install $program[1] } catch { Write-Host "   $_" }
         if (-not (Test-Tool $program[0])) { Add-Problem "$($program[1]) was not installed" }
     }
-    if (-not $Languages -and -not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) {
+    if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) {
         try { Invoke-Scoop install nerd-fonts/JetBrainsMono-NF } catch { Write-Host "   $_" }
         if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) { Add-Problem 'JetBrainsMono Nerd Font was not installed' }
     }
@@ -101,9 +115,13 @@ function Install-Programs {
         if (-not (Test-Path "$HOME\scoop\apps\temurin25-jdk")) { Add-Problem 'Java 25 was not installed: only Java projects need it' }
     }
     if (-not $Minimal) { Enable-PhpExtensions }
-    if (-not $Minimal -and (Test-Tool rustup)) { rustup component add rust-analyzer rust-src }
-    $node = @(@('tsx', 'tsx'), @('prettier', 'prettier')) | Where-Object { -not (Test-Tool $_[0]) } | ForEach-Object { $_[1] }
-    if ($node) { npm.cmd install -g @node }
+    if (-not $Minimal -and (Test-Tool rustup)) {
+        if (-not $Tested) { rustup update stable }
+        rustup component add rust-analyzer rust-src
+    }
+    $modules = "$(npm.cmd root -g)"
+    $node = @('tsx', 'prettier' | Where-Object { -not (Test-Tool $_) -or (-not $Tested -and (Test-Path (Join-Path $modules $_))) } | ForEach-Object { "$_@latest" })
+    if ($node) { npm.cmd install -g $node }
 }
 
 function Install-Configuration {
@@ -133,26 +151,27 @@ function Install-Configuration {
 }
 
 if (-not $ConfigOnly) {
-    if ($Languages) { Write-Host 'Neovim IDE: this installs the missing languages and command line tools.' }
-    else { Write-Host 'Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools.' }
+    Write-Host 'Neovim IDE: this installs the programs, the font, the languages, the configuration, the plugins and the language tools.'
+    if (-not $Tested) { Write-Host 'What is already here is updated to the newest version.' }
     Write-Host 'It needs an Internet connection and about 8 GB of free space. You can leave it alone until the end.'
     Write-Step 'Scoop'
     Install-Scoop
     Write-Step 'Programs'
     Install-Programs
 }
-if (-not $Languages) {
-    Write-Step 'Configuration and shortcut'
-    Install-Configuration
-}
-if (-not $ConfigOnly -and -not $Languages -and (Test-Tool nvim)) {
+Write-Step 'Configuration and shortcut'
+Install-Configuration
+if (-not $ConfigOnly -and (Test-Tool nvim)) {
     # The configuration does not start its own downloads while this is set.
     $env:IDE_SETUP = '1'
+    # With this set the language tools have the versions listed in nvim\tools-lock.json.
+    $env:IDE_TESTED = if ($Tested) { '1' } else { $null }
+    $action = if ($Tested) { 'restore' } else { 'sync' }
     Write-Step 'Plugins'
-    nvim --headless '+Lazy! restore' +qa
-    # The first pass may download newer versions. The second one goes back to the tested versions, the same on every computer.
-    Copy-Item (Join-Path $PSScriptRoot 'nvim\lazy-lock.json') $config -Force
-    nvim --headless '+Lazy! restore' +qa
+    # The first pass downloads LazyVim, which has a list of plugins of its own. The second one completes them.
+    nvim --headless "+Lazy! $action" +qa
+    if ($Tested) { Copy-Item (Join-Path $PSScriptRoot 'nvim\lazy-lock.json') $config -Force }
+    nvim --headless "+Lazy! $action" +qa
     if ($LASTEXITCODE -ne 0) { Add-Problem 'some plugins were not downloaded: run this script again' }
     Write-Step 'Language tools'
     nvim --headless -c "lua require('ide.check').provision()"
@@ -160,7 +179,7 @@ if (-not $ConfigOnly -and -not $Languages -and (Test-Tool nvim)) {
     Write-Step 'Check'
     nvim --headless -c "lua require('ide.check').console()"
     if ($LASTEXITCODE -ne 0) { Add-Problem 'the check found something missing: see the lines with ERROR above' }
-    $env:IDE_SETUP = $null
+    $env:IDE_SETUP = $env:IDE_TESTED = $null
 }
 
 if ($problems.Count -gt 0) {
@@ -168,5 +187,4 @@ if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host " - $_" }
     exit 1
 }
-if ($Languages) { Write-Host "`nDone. Close Neovim IDE and open it again."; exit 0 }
 Write-Host "`nDone. Open `"Neovim IDE`" from the Start menu."
