@@ -124,13 +124,24 @@ function Install-Programs {
     if ($node) { npm.cmd install -g $node }
 }
 
+# Names and text of the files of a configuration, except the list of plugins, which every update rewrites.
+function Read-Configuration($folder) {
+    $names = Get-ChildItem $folder -Recurse -File -Force -Name | Where-Object { (Split-Path $_ -Leaf) -ne 'lazy-lock.json' } | Sort-Object
+    ($names | ForEach-Object { $_; [IO.File]::ReadAllText((Join-Path $folder $_)).Replace("`r`n", "`n") }) -join "`n"
+}
+
 function Install-Configuration {
-    if (Test-Path $config) {
-        $backup = "$config.backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
-        Move-Item $config $backup
-        Write-Host "   The previous configuration is in $backup"
+    $new = Join-Path $PSScriptRoot 'nvim'
+    if ((Test-Path $config -PathType Container) -and (Read-Configuration $config) -ceq (Read-Configuration $new)) {
+        Write-Host '   The configuration is already up to date'
+    } else {
+        if (Test-Path $config) {
+            $backup = "$config.backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
+            Move-Item $config $backup
+            Write-Host "   The previous configuration is in $backup"
+        }
+        Copy-Item $new $config -Recurse
     }
-    Copy-Item (Join-Path $PSScriptRoot 'nvim') $config -Recurse
 
     # The real program. Scoop's shim would also open a black window.
     $neovide = Join-Path $HOME 'scoop\apps\neovide\current\neovide.exe'
