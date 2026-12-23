@@ -21,8 +21,15 @@ end
 
 local function project_jdk()
   for _, path in ipairs({ vim.env.JAVA_HOME or "", "/usr/lib/jvm/java-21-openjdk-amd64" }) do
-    if path:find("21") and vim.fn.isdirectory(path) == 1 then return path end
+    if require("ide.tasks").jdk(path) == 21 then return path end
   end
+end
+
+-- Il server di Spring cerca le sue librerie accanto al proprio file. Su Windows Mason ne fa una copia altrove, senza librerie:
+-- si usa sempre quello del pacchetto.
+local function spring_server()
+  local folder = vim.fs.joinpath(vim.fn.stdpath("data"), "mason", "packages", "vscode-spring-boot-tools", "extension", "language-server")
+  return vim.fn.glob(folder .. "/spring-boot-language-server*.jar", true, true)[1]
 end
 
 -- Il server di Spring completa application.properties e application.yml, e trova bean ed endpoint.
@@ -42,7 +49,7 @@ return {
     opts = function()
       -- Su Windows senza un file di log vero il server scriverebbe su NUL, che non è un file.
       local log = vim.fn.has("win32") == 1 and vim.fs.joinpath(vim.fn.stdpath("log"), "spring-boot.log") or nil
-      return { project_filter = spring, java_cmd = server_java(), log_file = log }
+      return { project_filter = spring, java_cmd = server_java(), log_file = log, ls_path = spring_server() }
     end,
     config = function(_, opts)
       require("spring_boot").setup(opts)

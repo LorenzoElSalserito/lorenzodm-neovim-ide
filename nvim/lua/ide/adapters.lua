@@ -23,9 +23,20 @@ function M.complete(adapter, find)
   return result
 end
 
+-- I debugger confrontano il percorso del file con quello scritto dal compilatore, che su Windows usa la barra rovesciata.
+-- Neovim usa la barra normale: il punto di interruzione resterebbe in attesa e il programma non si fermerebbe mai.
+function M.native_path(arguments)
+  local source = type(arguments) == "table" and arguments.source
+  if type(source) ~= "table" or type(source.path) ~= "string" or not source.path:find("^%a:[/\\]") then return arguments end
+  return vim.tbl_extend("force", arguments, { source = vim.tbl_extend("force", source, { path = (source.path:gsub("/", "\\")) }) })
+end
+
 -- Prima di ogni avvio sistema il debugger richiesto, da qualunque plugin arrivi.
 function M.setup()
   local dap, ready = require("dap"), {}
+  local session = require("dap.session")
+  local request = session.request
+  session.request = function(self, command, arguments, ...) return request(self, command, M.native_path(arguments), ...) end
   dap.listeners.on_config["ide_windows"] = function(config)
     local adapter = dap.adapters[config.type]
     if adapter and ready[config.type] ~= adapter then

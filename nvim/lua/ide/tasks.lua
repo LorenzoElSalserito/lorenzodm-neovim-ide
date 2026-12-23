@@ -18,6 +18,11 @@ local function json(path)
   local ok, value = pcall(vim.json.decode, text_of(path), { luanil = { object = true, array = true } })
   return ok and type(value) == "table" and value or {}
 end
+-- Versione principale del Java che sta in una cartella, letta dal suo file "release". Il nome della cartella inganna: 17.0.21 non è Java 21.
+function M.jdk(home)
+  if not home or home == "" then return end
+  return tonumber(text_of(home .. "/release"):match('JAVA_VERSION="(%d+)'))
+end
 local function join(...) return vim.fs.normalize(vim.fs.joinpath(...)) end
 local function installed(name) return vim.fn.executable(name) == 1 end
 

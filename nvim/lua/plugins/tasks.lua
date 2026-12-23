@@ -37,6 +37,7 @@ return {
     config = function(_, opts)
       local overseer = require("overseer")
       overseer.setup(opts)
+      if vim.fn.has("win32") == 1 then require("ide.windows").hold_tasks(overseer) end
       overseer.register_template(require("ide.run").provider)
       overseer.add_template_hook(nil, function(task)
         if not (task.metadata and task.metadata.ide) and task.cmd then task.cmd = require("ide.tasks").guard(task.cmd, task.name or "") end

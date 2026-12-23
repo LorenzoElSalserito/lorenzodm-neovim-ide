@@ -22,15 +22,15 @@ end
 local function sleep(ms) vim.wait(ms, function() return false end) end
 
 local passed, failed, group = 0, {}, ""
-local current, explained
+local current, explained = nil, {}
 local function check(name, ok, detail)
   if ok then passed = passed + 1 else failed[#failed + 1] = group .. ": " .. name end
   local reason = not ok and detail ~= nil and "\n      " .. vim.inspect(detail):gsub("%s+", " "):sub(1, 500) or ""
   io.stdout:write(("  %s  %s%s\n"):format(ok and "OK" or "KO", name, reason))
   io.stdout:flush()
-  -- The first failure of each editor also prints what the editor knows: the machine that ran the test is gone afterwards.
-  if not ok and current and not current.dead and explained ~= current then
-    explained = current
+  -- The first two failures of each editor also print what the editor knows: the machine that ran the test is gone afterwards.
+  if not ok and current and not current.dead and (explained[current] or 0) < 2 then
+    explained[current] = (explained[current] or 0) + 1
     local done, problem = pcall(current.explain, current)
     if not done then io.stdout:write("      No details: " .. tostring(problem) .. "\n") end
   end
@@ -369,6 +369,7 @@ function tests.panels()
     sleep(250)
     check(name .. " closes", not vim.tbl_contains(editor:windows(), filetype), editor:windows())
   end
+  check("plugins can still run a program", editor:lua([[return (io.popen("echo hello"):read("*l"))]]) == "hello")
   editor:close()
 end
 
@@ -536,6 +537,19 @@ function tests.run()
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
       if vim.bo[buf].buftype == "terminal" and table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find("Hello world", 1, true) then return true end
     end]], 20000), editor:windows())
+  if windows and #failed > 0 and failed[#failed]:find("^run:") then
+    -- What the console sends, piece by piece, with and without the program that waits for the last text.
+    show("Pieces received from the console", editor:lua([[
+      local out = {}
+      for name, cmd in pairs({ plain = { "node", "hello.js" }, held = require("ide.windows").hold({ "node", "hello.js" }) }) do
+        local began = vim.uv.hrtime()
+        local function note(text) out[#out + 1] = ("%s %d ms %s"):format(name, (vim.uv.hrtime() - began) / 1e6, text) end
+        local job = vim.fn.jobstart(cmd, { pty = true, on_stdout = function(_, data) note(vim.inspect(table.concat(data, "\n"))) end, on_exit = function(_, code) note("exit " .. code) end })
+        vim.fn.jobwait({ job }, 5000)
+        vim.wait(500)
+      end
+      return out]]))
+  end
   editor:close()
 end
 
