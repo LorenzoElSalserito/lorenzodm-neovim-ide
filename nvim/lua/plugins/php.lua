@@ -1,5 +1,5 @@
 -- PHP con Laravel e Symfony: modelli Blade e Twig, rotte, viste, controlli e formato del codice.
--- Il server principale resta phpactor. Quelli di Laravel e Symfony si aggiungono solo nei loro progetti.
+-- Il server principale è phpactor, su Windows Intelephense. Quelli di Laravel e Symfony si aggiungono solo nei loro progetti.
 local function read(path)
   local handle = io.open(path, "r")
   if not handle then return "" end

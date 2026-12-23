@@ -44,5 +44,12 @@ return {
     end,
   },
   { "folke/which-key.nvim", optional = true, opts = { spec = { { "<leader>o", group = "tasks" } } } },
-  { "mfussenegger/nvim-dap", optional = true, opts = function() require("overseer").enable_dap() end },
+  {
+    "mfussenegger/nvim-dap",
+    optional = true,
+    opts = function()
+      require("overseer").enable_dap()
+      if vim.fn.has("win32") == 1 then require("ide.adapters").setup() end
+    end,
+  },
 }

@@ -39,7 +39,11 @@ return {
     ft = { "java", "yaml", "jproperties" },
     dependencies = { "mfussenegger/nvim-jdtls" },
     cond = function() return vim.fn.executable("java") == 1 and vim.uv.fs_stat(vim.fs.joinpath(vim.fn.stdpath("data"), "mason", "packages", "vscode-spring-boot-tools")) ~= nil end,
-    opts = function() return { project_filter = spring, java_cmd = server_java() } end,
+    opts = function()
+      -- Su Windows senza un file di log vero il server scriverebbe su NUL, che non è un file.
+      local log = vim.fn.has("win32") == 1 and vim.fs.joinpath(vim.fn.stdpath("log"), "spring-boot.log") or nil
+      return { project_filter = spring, java_cmd = server_java(), log_file = log }
+    end,
     config = function(_, opts)
       require("spring_boot").setup(opts)
       -- Il comando non restituisce nulla, ma Neovim vuole comunque una risposta per jdtls.

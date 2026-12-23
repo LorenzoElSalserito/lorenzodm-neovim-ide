@@ -124,6 +124,8 @@ Run configurations come from the project: npm, Maven, Gradle, .NET, Composer, Go
 | **Spring** | Spring Boot with Maven or Gradle. Beans and web addresses of the project, completion in `application.properties` and `application.yml`, profiles, debugger |
 | **PHP** | Laravel and Symfony, with Blade and Twig pages, their commands as tasks, PHPUnit and Pest, PHPStan, Pint, Xdebug |
 
+If the connection drops while Java downloads the libraries of a project, choose **Tools > Reload Java Project** when it is back.
+
 In Razor and Blazor pages the debugger can stop on the wrong line inside an `async` method. In `.cs` files it stops where you ask.
 
 **File > New Project…** creates a project of any of these kinds. **File > New…** offers the files that fit the open project, for example an API controller, a Spring repository or a Laravel migration, with the right namespace or package. **Tools > Add Package…** adds a library.

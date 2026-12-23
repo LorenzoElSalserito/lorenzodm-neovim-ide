@@ -1,7 +1,7 @@
 -- Strumenti dei linguaggi: si scaricano solo quelli che possono funzionare su questo computer.
 -- Senza Go, per esempio, gopls darebbe un errore a ogni avvio.
 local servers = {
-  gopls = "go", jdtls = "java", phpactor = "php", intelephense = "php", laravel_lsp = "php", symfony_lsp = "php", fsautocomplete = "dotnet",
+  gopls = "go", jdtls = "java", phpactor = "php", intelephense = "node", laravel_lsp = "php", symfony_lsp = "php", fsautocomplete = "dotnet",
 }
 return {
   -- Il CSS dentro le pagine HTML e nei file .css.

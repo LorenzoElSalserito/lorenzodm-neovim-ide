@@ -60,7 +60,18 @@ suite("locked versions", function()
     check(name .. " needs a known program", tool.needs == nil or vim.tbl_contains({ "node", "python", "go", "java", "php", "composer", "dotnet" }, tool.needs))
   end
   for name, plugin in pairs(plugins) do check(name .. " has a commit", (plugin.commit or ""):match("^%x+$") ~= nil and #plugin.commit == 40) end
-  check("a tool can change on one system", { check_module.tools("linux_x64").netcoredbg.asset, check_module.tools("darwin_arm64").netcoredbg.asset.file }, { nil, "netcoredbg-osx-arm64.zip" })
+  check("a tool can change on one system", { check_module.tools("linux_x64").netcoredbg.asset, check_module.tools("darwin_arm64").netcoredbg.asset.file }, { nil, "netcoredbg-osx-arm64.zip:libexec/" })
+  local function has(system) local list = check_module.tools(system) return { list.phpactor ~= nil, list.intelephense ~= nil } end
+  check("the PHP server depends on the system", { has("linux_x64"), has("darwin_arm64"), has("win_x64") }, { { true, false }, { true, false }, { false, true } })
+  -- The command is a file next to the unpacked archive: with a folder of the same name it could not be created.
+  local clash = {}
+  for _, system in ipairs({ "linux_x64", "linux_arm64", "darwin_x64", "darwin_arm64", "win_x64" }) do
+    for name, tool in pairs(check_module.tools(system)) do
+      local folder = tool.asset and tool.asset.bin:match("^exec:([^/]+)/")
+      if folder == name then clash[#clash + 1] = system .. " " .. name end
+    end
+  end
+  check("a command never has the name of its folder", clash, {})
   -- With no programs in PATH only the tools that need nothing are left.
   local names = check_module.usable()
   check("tools without their program are skipped", vim.tbl_contains(names, "gopls") or vim.tbl_contains(names, "pyright") or vim.tbl_contains(names, "jdtls"), false)
@@ -281,6 +292,23 @@ suite("running marks", function()
   check("a library does not run", { read("Lib").runs, read("Tool").runs, read("Tool").namespace }, { false, true, "Acme.Tool" })
   check("a Windows program runs only on Windows", dotnet.can_run(read("Window")), windows)
   check("the project of a file", dotnet.project_of(root .. "/marks/Tool/Program.cs").name, "Tool")
+end)
+
+-- On Windows the programs installed by Mason are .cmd files: a debugger finds them only by their full path.
+suite("debuggers on Windows", function()
+  local complete = require("ide.adapters").complete
+  local paths = { ["debugpy-adapter"] = [[C:\bin\debugpy-adapter.cmd]], ["js-debug-adapter"] = [[C:\bin\js-debug-adapter.CMD]], dlv = [[C:\bin\dlv.exe]] }
+  local function find(name) return paths[name] or "" end
+  local python = { type = "executable", command = "debugpy-adapter", options = { source_filetype = "python" } }
+  check("a .cmd program", complete(python, find), { type = "executable", command = paths["debugpy-adapter"], options = { source_filetype = "python", detached = false } })
+  check("the original is not changed", python.command, "debugpy-adapter")
+  check("a .cmd server", complete({ type = "server", port = 1, executable = { command = "js-debug-adapter", args = { "1" } } }, find), { type = "server", port = 1, executable = { command = paths["js-debug-adapter"], args = { "1" }, detached = false } })
+  check("a .exe program", complete({ type = "executable", command = "dlv" }, find), { type = "executable", command = paths.dlv })
+  check("an unknown program", complete({ type = "executable", command = "other" }, find), { type = "executable", command = "other" })
+  check("a server without a program", complete({ type = "server", port = 1 }, find), { type = "server", port = 1 })
+  local result
+  complete(function(done, config) done({ type = "executable", command = config.name }) end, find)(function(found) result = found end, { name = "dlv" })
+  check("an adapter given by a function", result, { type = "executable", command = paths.dlv })
 end)
 
 -- During the installation only lua/ide/check.lua downloads: a second download at the same time leaves parsers unfinished.

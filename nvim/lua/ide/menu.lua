@@ -221,6 +221,7 @@ M.menus = {
     false,
     { "Add Package…", "", function() require("ide.scaffold").add_package() end },
     { "Spring Beans and Endpoints…", "", src(function() vim.cmd("SpringBoot") end), when = available("SpringBoot") },
+    { "Reload Java Project", "", src(function() require("ide.run").reload_java() end), when = function() return #vim.lsp.get_clients({ name = "jdtls" }) > 0 end },
     { "Choose .NET Solution…", "", src(function() vim.cmd("Roslyn target") end), when = available("Roslyn") },
     false,
     { "Language Tools", "Space c m", cmd("Mason") },

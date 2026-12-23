@@ -332,6 +332,50 @@ local function debug_native(ft)
   if not ok then vim.notify("Could not start the compiler. Check that it is installed.\n" .. tostring(err), vim.log.levels.ERROR) end
 end
 
+-- Per ogni libreria che non è riuscito a scaricare Maven lascia un segnaposto .lastUpdated, e per un giorno non ci riprova.
+-- Dentro non c'è altro: tolto il segnaposto, la libreria si scarica di nuovo.
+local function forget_failed_downloads()
+  local folder = vim.fs.joinpath(vim.uv.os_homedir(), ".m2", "repository")
+  for _, file in ipairs(vim.fs.find(function(name) return name:find("%.lastUpdated$") ~= nil end, { path = folder, type = "file", limit = math.huge })) do vim.uv.fs_unlink(file) end
+end
+
+-- La cartella in cui il server di Java tiene la sua copia del progetto. Vale solo se sta nella cache dell'editor.
+local function java_copy(client)
+  local cmd = type(client.config.cmd) == "table" and client.config.cmd or {}
+  local cache = vim.fs.normalize(vim.fn.stdpath("cache")) .. "/"
+  for index, word in ipairs(cmd) do
+    local folder = word == "-data" and cmd[index + 1] and vim.fs.normalize(cmd[index + 1])
+    if folder and vim.startswith(folder, cache) then return folder end
+  end
+end
+
+-- Riavvia i server di Java e di Spring e legge il progetto da capo, scaricando le librerie che mancano.
+function M.reload_java()
+  local editor = require("ide.tools").editor_win()
+  if editor then vim.api.nvim_set_current_win(editor) end
+  local buf, clients = vim.api.nvim_get_current_buf(), {}
+  for _, name in ipairs({ "jdtls", "spring-boot" }) do vim.list_extend(clients, vim.lsp.get_clients({ name = name })) end
+  if vim.bo[buf].filetype ~= "java" or #clients == 0 then return vim.notify("Open a Java file first", vim.log.levels.WARN) end
+  M.java_ready = {}
+  for _, client in ipairs(clients) do client:stop(5000) end
+  vim.notify("Loading the project and its libraries again", vim.log.levels.INFO, { id = "ide_java", title = "Java" })
+  local tries = 0
+  local function again()
+    tries = tries + 1
+    if tries < 80 and vim.iter(clients):any(function(client) return not client:is_stopped() end) then return vim.defer_fn(again, 100) end
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    forget_failed_downloads()
+    for _, client in ipairs(clients) do
+      local copy = java_copy(client)
+      if copy then vim.fn.delete(copy, "rf") end
+      -- Gli errori dei file non aperti resterebbero nell'elenco anche dopo la chiusura del server.
+      vim.diagnostic.reset(vim.lsp.diagnostic.get_namespace(client.id))
+    end
+    vim.api.nvim_buf_call(buf, function() vim.cmd("doautocmd <nomodeline> FileType java") end)
+  end
+  again()
+end
+
 -- Java: i programmi si chiedono al server in quel momento. All'apertura del progetto l'elenco è ancora vuoto.
 M.java_ready = {}
 local function debug_java(tries)
@@ -370,8 +414,8 @@ local function debug_java(tries)
   -- 0 = fallita, 1 = riuscita, 2 = ci sono errori, 3 = annullata.
   client:request("java/buildWorkspace", false, vim.schedule_wrap(function(_, status)
     if status ~= 2 then return start() end
-    vim.ui.select({ "Debug anyway", "Show the problems" }, { prompt = "The project has errors" }, function(choice)
-      if choice == "Debug anyway" then start() elseif choice then vim.cmd("Trouble diagnostics open focus=true") end
+    vim.ui.select({ "Debug anyway", "Show the problems", "Load the project and its libraries again" }, { prompt = "The project has errors" }, function(choice, index)
+      if index == 1 then start() elseif index == 2 then vim.cmd("Trouble diagnostics open focus=true") elseif choice then M.reload_java() end
     end)
   end), buf)
 end

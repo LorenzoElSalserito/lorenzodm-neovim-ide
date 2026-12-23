@@ -20,7 +20,8 @@ require("ide.dotnet").environment()
 vim.api.nvim_create_autocmd("FileType", {
   callback = function(event) vim.schedule(function() require("ide.editor").indent(event.buf) end) end,
 })
-vim.g.lazyvim_php_lsp = "phpactor"
+-- phpactor gira solo su Linux e macOS.
+vim.g.lazyvim_php_lsp = vim.fn.has("win32") == 1 and "intelephense" or "phpactor"
 vim.g.lazyvim_python_lsp = "pyright"
 
 -- Le scelte della finestra Settings (lua/ide/settings.lua) valgono dal primo istante.

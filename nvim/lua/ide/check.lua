@@ -20,7 +20,8 @@ function M.runtime(name)
   return name == nil or has(name)
 end
 
--- Strumenti con la loro versione: { nome = { version, needs, files, systems } }.
+-- Strumenti con la loro versione: { nome = { version, needs, os, files, systems } }.
+-- os elenca i sistemi in cui lo strumento serve: linux, darwin, win. Senza, vale per tutti.
 -- files sostituisce gli indirizzi del catalogo di Mason: serve quando quelli puntano a versioni provvisorie, che spariscono.
 -- systems cambia queste voci, e l'archivio da scaricare (asset), solo su un sistema: darwin_arm64, darwin_x64, linux_x64, win_x64...
 function M.tools(system)
@@ -31,6 +32,7 @@ function M.tools(system)
   for name, tool in pairs(tools) do
     local own = (tool.systems or {})[system]
     if own then tools[name] = vim.tbl_extend("force", tool, own) end
+    if tool.os and not vim.tbl_contains(tool.os, (system:match("^%a+"))) then tools[name] = nil end
   end
   return tools
 end
@@ -140,19 +142,19 @@ function M.console()
   vim.cmd(failed and "cquit 1" or "qall!")
 end
 
--- Installa uno strumento e chiama done(esito). Se la versione provata non si scarica più, prende l'ultima.
+-- Installa uno strumento e chiama done(esito, ultima, motivo). Se la versione provata non si scarica più, prende l'ultima.
 local function install(package, tool, done)
   for _, download in ipairs(tool.files and package.spec.source.download or {}) do
     download.files = vim.tbl_extend("force", download.files, tool.files)
   end
   if tool.asset then package.spec.source.asset = tool.asset end
   local function try(options, failed)
-    local ok = pcall(package.install, package, options, vim.schedule_wrap(function(success)
-      if success then done(true, options.version == nil) else failed() end
+    local ok, problem = pcall(package.install, package, options, vim.schedule_wrap(function(success, reason)
+      if success then done(true, options.version == nil) else failed(reason) end
     end))
-    if not ok then failed() end
+    if not ok then failed(problem) end
   end
-  try({ version = tool.version }, function() try({}, function() done(false) end) end)
+  try({ version = tool.version }, function(reason) try({}, function() done(false, false, reason) end) end)
 end
 
 -- Scarica e compila i parser. Quelli che non riescono si riprovano, poi si stampa il motivo. Restituisce i mancanti.
@@ -210,10 +212,11 @@ function M.provision()
       index = index + 1
       running = running + 1
       local name, package = unpack(pending[index])
-      install(package, tools[name], function(success, latest)
+      install(package, tools[name], function(success, latest, reason)
         running, done = running - 1, done + 1
         if not success then failed[#failed + 1] = name end
-        say(("   %d/%d %s %s"):format(done, #pending, name, not success and "FAILED" or latest and "latest version" or tools[name].version))
+        local why = "FAILED: " .. (type(reason) == "string" and vim.trim(reason:gsub("%s+", " ")):sub(1, 300) or reason ~= nil and vim.inspect(reason):gsub("%s+", " "):sub(1, 300) or "unknown reason")
+        say(("   %d/%d %s %s"):format(done, #pending, name, not success and why or latest and "latest version" or tools[name].version))
         next_one()
       end)
     end

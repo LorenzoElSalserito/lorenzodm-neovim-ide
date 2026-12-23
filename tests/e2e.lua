@@ -22,12 +22,25 @@ end
 local function sleep(ms) vim.wait(ms, function() return false end) end
 
 local passed, failed, group = 0, {}, ""
+local current, explained
 local function check(name, ok, detail)
   if ok then passed = passed + 1 else failed[#failed + 1] = group .. ": " .. name end
   local reason = not ok and detail ~= nil and "\n      " .. vim.inspect(detail):gsub("%s+", " "):sub(1, 500) or ""
   io.stdout:write(("  %s  %s%s\n"):format(ok and "OK" or "KO", name, reason))
   io.stdout:flush()
+  -- The first failure of each editor also prints what the editor knows: the machine that ran the test is gone afterwards.
+  if not ok and current and not current.dead and explained ~= current then
+    explained = current
+    local done, problem = pcall(current.explain, current)
+    if not done then io.stdout:write("      No details: " .. tostring(problem) .. "\n") end
+  end
 end
+local function show(title, lines)
+  io.stdout:write("      " .. title .. "\n")
+  for _, line in ipairs(#lines > 0 and lines or { "nothing" }) do io.stdout:write("        " .. line:gsub("%s+", " "):sub(1, 1200) .. "\n") end
+  io.stdout:flush()
+end
+local function last(lines, count) return vim.list_slice(lines, math.max(1, #lines - count + 1)) end
 
 -- The editor under test.
 local Editor = {}
@@ -65,10 +78,42 @@ local TRACE = [[
       return result
     end
   end]]
+-- From here on every call to Neovim is written too, with its end: "<" closes the line that has the same name.
+-- A timer adds where Lua is waiting. If not even the timer writes, Neovim itself is stopped inside the last call.
+local TRACE_ALL = [[
+  local file, began, writing = assert(io.open(..., "a")), vim.uv.hrtime(), false
+  local function note(text)
+    file:write(("%d ms  %s\n"):format((vim.uv.hrtime() - began) / 1e6, text))
+    file:flush()
+  end
+  local function wrap(name, call)
+    return function(...)
+      if writing then return call(...) end
+      writing = true
+      local first = ...
+      local text = type(first) == "table" and table.concat(vim.tbl_map(tostring, first), " ") or type(first) == "function" and "" or tostring(first)
+      note("> " .. name .. " " .. text:gsub("%s+", " "):sub(1, 120))
+      writing = false
+      local result = vim.F.pack_len(call(...))
+      note("< " .. name)
+      return unpack(result, 1, result.n)
+    end
+  end
+  local fn = vim.fn
+  vim.fn = setmetatable({}, { __newindex = fn, __index = function(_, name) return type(fn[name]) == "function" and wrap("fn." .. name, fn[name]) or fn[name] end })
+  for name, call in pairs(vim.api) do if not name:find("^nvim__") and name ~= "nvim_get_mode" and name ~= "nvim_get_option_value" then vim.api[name] = wrap(name, call) end end
+  for name, call in pairs(vim.uv) do if type(call) == "function" and (name:find("^fs_") or name:find("^os_") or name == "spawn" or name == "run") then vim.uv[name] = wrap("uv." .. name, call) end end
+  vim.wait = wrap("vim.wait", vim.wait)
+  require = wrap("require", require)
+  assert(vim.uv.new_timer()):start(5000, 5000, function() note("still waiting: " .. debug.traceback():gsub("%s+", " "):sub(1, 1500)) end)]]
+function Editor:trace_everything()
+  self.detailed = true
+  self:lua(TRACE_ALL, self.trace)
+end
 function Editor:request(...)
   local timer, stuck = assert(vim.uv.new_timer()), false
   timer:start(LIMIT, 0, function()
-    stuck = true
+    stuck, self.dead = true, true
     vim.uv.kill(self.pid, "sigkill")
   end)
   local result = vim.F.pack_len(pcall(vim.rpcrequest, self.channel, ...))
@@ -77,10 +122,25 @@ function Editor:request(...)
   if result[1] then return unpack(result, 2, result.n) end
   if not stuck then error(result[2], 0) end
   local lines = vim.fn.filereadable(self.trace) == 1 and vim.fn.readfile(self.trace) or {}
-  io.stdout:write("      Stuck. The last things it did:\n        " .. table.concat(vim.list_slice(lines, math.max(1, #lines - 25)), "\n        ") .. "\n")
+  local calls, open_calls, waiting = {}, {}, {}
+  for _, line in ipairs(lines) do
+    local mark, name = line:match("^%d+ ms  ([<>]) (%S+)")
+    if mark == ">" then
+      open_calls[#open_calls + 1] = { name, line }
+    elseif mark == "<" then
+      for index = #open_calls, 1, -1 do
+        if open_calls[index][1] == name then table.remove(open_calls, index) break end
+      end
+    end
+    if line:find("still waiting: ", 1, true) then waiting = { line } else calls[#calls + 1] = line end
+  end
+  if self.detailed then
+    show("Stuck. Calls that never ended", vim.tbl_map(function(call) return call[2] end, open_calls))
+    show("Where Lua is waiting", waiting)
+  end
+  show("Stuck. The last things it did", last(calls, self.detailed and 40 or 25))
   error(("The editor did not answer for %d seconds"):format(LIMIT / 1000), 0)
 end
-local current
 local function open(folder, file, state)
   serial = serial + 1
   local self = setmetatable({ state = state or path("state-" .. serial) }, Editor)
@@ -184,6 +244,82 @@ function Editor:close()
   if vim.fn.jobwait({ self.job }, 5000)[1] == -1 then vim.fn.jobstop(self.job) end
 end
 
+-- What the editor knows when a check fails: file, messages, terminals, language servers and debugger.
+function Editor:explain()
+  local facts = self:lua([[
+    local out = { file = { vim.api.nvim_buf_get_name(0), "folder " .. vim.fn.getcwd(), "shell " .. vim.o.shell .. ", shellslash " .. tostring(vim.o.shellslash) .. ", mode " .. vim.api.nvim_get_mode().mode } }
+    out.messages = {}
+    for _, item in ipairs(Snacks.notifier.get_history()) do table.insert(out.messages, item.level .. ": " .. item.msg:sub(1, 300)) end
+    for line in vim.fn.execute("messages"):gmatch("[^\n]+") do table.insert(out.messages, line) end
+    out.terminals = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.bo[buf].buftype == "terminal" then
+        local job = vim.b[buf].terminal_job_id
+        table.insert(out.terminals, ("buffer %d, %s, %s, job %s"):format(buf, vim.bo[buf].filetype, vim.api.nvim_buf_get_name(buf), job and vim.inspect(vim.fn.jobwait({ job }, 0)) or "none"))
+        local lines = vim.tbl_filter(function(line) return vim.trim(line) ~= "" end, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+        for index = math.max(1, #lines - 8), #lines do table.insert(out.terminals, "| " .. lines[index]) end
+      end
+    end
+    out.tasks = {}
+    for _, task in ipairs(package.loaded["overseer"] and require("overseer").list_tasks({ include_ephemeral = true }) or {}) do
+      table.insert(out.tasks, ("%s, exit %s, %s, folder %s"):format(task.status, tostring(task.exit_code), vim.inspect(task.cmd):gsub("%s+", " "), tostring(task.cwd)))
+    end
+    out.servers = {}
+    for _, client in ipairs(vim.lsp.get_clients()) do table.insert(out.servers, ("%s, ready %s, %s"):format(client.name, tostring(client.initialized), tostring(client.config.root_dir))) end
+    out.debugger = {}
+    if package.loaded["dap"] then
+      local session = require("dap").session()
+      local frame = session and session.current_frame
+      table.insert(out.debugger, session and ("session open, stopped thread %s, frame %s"):format(tostring(session.stopped_thread_id), frame and vim.inspect({ frame.line, frame.name, frame.source and frame.source.path }):gsub("%s+", " ") or "none") or "no session")
+      for buf, points in pairs(require("dap.breakpoints").get()) do table.insert(out.debugger, ("breakpoint in %s, %s"):format(vim.api.nvim_buf_get_name(buf), vim.inspect(points):gsub("%s+", " "))) end
+    end
+    return out]])
+  show("File", facts.file)
+  show("Messages", last(facts.messages, 12))
+  if #facts.terminals > 0 then show("Terminals", facts.terminals) end
+  if #facts.tasks > 0 then show("Tasks", facts.tasks) end
+  show("Language servers", facts.servers)
+  if #facts.debugger > 0 then show("Debugger", facts.debugger) end
+  for _, file in ipairs(vim.fs.find(function(name) return name:find("%.log$") ~= nil end, { path = self.state, type = "file", limit = 60 })) do
+    local name = vim.fs.basename(file)
+    local lines = (name:find("^lsp") or name:find("^dap") or name:find("^spring") or name:find("^neotest") or name:find("^overseer")) and vim.fn.readfile(file) or {}
+    if name == "dap.log" then
+      -- One entry takes many lines. Only breakpoints, stops, errors and the end of the program matter here.
+      local entries = {}
+      for _, line in ipairs(lines) do
+        if line:find("^%[") or #entries == 0 then entries[#entries + 1] = line else entries[#entries] = entries[#entries] .. " " .. vim.trim(line) end
+      end
+      lines = vim.tbl_filter(function(entry) return entry:find("setBreakpoints") or entry:find('event = "breakpoint"', 1, true) or entry:find('event = "stopped"', 1, true) or entry:find("^%[ERROR") or entry:find("Process exit") end, entries)
+    end
+    if #lines > 0 then show("Log " .. name, last(lines, 10)) end
+  end
+end
+
+-- Why a Java project was not loaded: errors, the log of the server, and what Maven answers when it is asked for the libraries.
+-- Returns true if Maven can download them.
+function Editor:explain_java(folder)
+  show("Problems", self:lua([[
+    local out = {}
+    for _, item in ipairs(vim.diagnostic.get(nil, { severity = vim.diagnostic.severity.ERROR })) do
+      if #out < 8 then out[#out + 1] = vim.fs.basename(vim.api.nvim_buf_get_name(item.bufnr)) .. ": " .. item.message end
+    end
+    return out]]))
+  local messages = {}
+  for _, file in ipairs(vim.fs.find(".log", { path = self.state, type = "file", limit = 20 })) do
+    if vim.fs.normalize(file):find("%.metadata/%.log$") then
+      for _, line in ipairs(vim.fn.readfile(file)) do
+        if (line:find("^!MESSAGE") and not line:find("Static Commands")) or line:find("^Caused by") or line:find("^[%w%.]+Exception") then messages[#messages + 1] = line end
+      end
+    end
+  end
+  show("Log of the Java server", last(messages, 25))
+  local began = vim.uv.hrtime()
+  local maven = vim.system({ vim.fn.exepath("mvn"), "-B", "-ntp", "compile" }, { cwd = path(folder), text = true }):wait(120000)
+  local lines = vim.tbl_filter(function(line) return line:find("ERROR") or line:find("FATAL") or line:find("BUILD") end, vim.split((maven.stdout or "") .. "\n" .. (maven.stderr or ""), "\n"))
+  show(("Maven ended with %d after %d seconds"):format(maven.code, (vim.uv.hrtime() - began) / 1e9), vim.list_slice(lines, 1, 6))
+  return maven.code == 0
+end
+
 write("app/hello.js", 'function greet(name) {\n  return "Hello " + name;\n}\n\nconsole.log(greet("world"));')
 write("app/README.md", "# Title\n\nText with **bold** and a [link](#the-end).\n\n- [x] done\n\n| A | B |\n|---|---|\n| one | two |\n\n" .. ("line\n\n"):rep(60) .. "## The end\n\nLast line.")
 write("app/src/main/java/org/example/Base.java", "package org.example;")
@@ -226,6 +362,7 @@ function tests.panels()
   local editor = open("app", "hello.js")
   local expected = { commit = "ide_changes", structure = "trouble", tests = "neotest-summary", database = "dbui", terminal = "ide_terminal", problems = "trouble", git = "ide_log" }
   for name, filetype in vim.spairs(expected) do
+    if name == "tests" and windows then editor:trace_everything() end
     editor:lua([[require("ide.tools").show(...)]], name)
     check(name .. " opens", editor:shows(filetype), editor:windows())
     editor:lua([[require("ide.tools").hide(...)]], name)
@@ -236,6 +373,35 @@ function tests.panels()
 end
 
 -- A helper program that never answers must not freeze the editor. The silent program is Neovim itself: it is on every computer.
+-- Runs only after a stuck Tests panel: the same panel in simpler situations shows what makes it stop.
+local function narrow()
+  write("plain/notes.txt", "notes")
+  local limit = LIMIT
+  LIMIT = 20000
+  for _, case in ipairs({
+    { "a folder with only a text file", "plain", "notes.txt" },
+    { "a text file, after a terminal", "plain", "notes.txt", true },
+    { "a JavaScript file, without a terminal", "app", "hello.js" },
+  }) do
+    local ok, problem = pcall(function()
+      local editor = open(case[2], case[3])
+      if case[4] then
+        editor:lua([[require("ide.tools").show("terminal")]])
+        sleep(3000)
+        editor:lua([[require("ide.tools").hide("terminal")]])
+        sleep(3000)
+      end
+      editor:trace_everything()
+      local began = vim.uv.hrtime()
+      editor:lua([[require("ide.tools").show("tests")]])
+      local seconds = (vim.uv.hrtime() - began) / 1e9
+      show(("Tests panel with %s: opens in %.1f seconds"):format(case[1], seconds), editor:windows())
+      vim.fn.jobstop(editor.job)
+    end)
+    if not ok then show("Tests panel with " .. case[1] .. ": " .. tostring(problem), {}) end
+  end
+  LIMIT = limit
+end
 function tests.helpers()
   write("rust/Cargo.toml", '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"')
   write("rust/src/lib.rs", "pub fn one() -> i32 {\n    1\n}")
@@ -419,7 +585,7 @@ function tests.dotnet()
   local lines = editor:text()
   check("C# class with its namespace", ready and lines[1] == "namespace Shop;", lines)
   editor:keys("<Esc>")
-  editor:lua([[vim.cmd("silent write") vim.cmd.edit("Shop/Program.cs") vim.api.nvim_win_set_cursor(0, { 3, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  editor:lua([[vim.cmd("silent write") vim.cmd.edit("Shop/Program.cs") vim.api.nvim_win_set_cursor(0, { 3, 0 }) require("dap").set_log_level("TRACE") require("dap").toggle_breakpoint() require("ide.run").debug()]])
   check("stops on the breakpoint", editor:wait(STOPPED:format(3), 90000))
   editor:keys("<F9>")
   check("F9 runs to the end", editor:wait(DEBUG_OUTPUT:format("total 6"), 20000))
@@ -477,15 +643,27 @@ public class ShopApplication {
     _G.found = false
     local function ask()
       local client = vim.lsp.get_clients({ name = "spring-boot" })[1]
-      if not client or _G.found then return end
+      if _G.found then return end
+      if not client or not client.initialized then return vim.defer_fn(ask, 1000) end
       client:request("workspace/symbol", { query = "@/" }, function(_, list)
         for _, item in ipairs(list or {}) do _G.found = _G.found or item.name:find("/orders", 1, true) ~= nil end
         vim.defer_fn(ask, 1000)
       end)
     end
     ask()]])
-  check("finds the address of the program", editor:wait([[return _G.found]], 180000))
-  editor:lua([[vim.api.nvim_win_set_cursor(0, { 17, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  local found = editor:wait([[return _G.found]], 120000)
+  if not found then
+    -- Maven Central can refuse computers that share a busy address, such as the ones of GitHub.
+    -- When Maven cannot download Spring either, there is nothing to test here.
+    if not editor:explain_java("spring") then
+      check("skipped: Maven cannot download Spring on this computer", true)
+      return editor:close()
+    end
+    editor:lua([[require("ide.run").reload_java()]])
+    found = editor:wait([[return _G.found]], 90000)
+  end
+  check("finds the address of the program", found)
+  editor:lua([[vim.api.nvim_win_set_cursor(0, { 17, 0 }) require("dap").set_log_level("TRACE") require("dap").toggle_breakpoint() require("ide.run").debug()]])
   check("stops on the breakpoint", editor:wait(STOPPED:format(17), 120000))
   editor:keys("<F9>")
   check("Spring starts", editor:wait(DEBUG_OUTPUT:format("Started ShopApplication"), 40000))
@@ -500,7 +678,7 @@ function tests.php()
   write("php/sum.php", '<?php\n\n$total = 0;\nforeach ([1, 2, 3] as $number) {\n    $total += $number;\n}\necho "total $total";')
   write("php/src/Old.php", "<?php\n\nnamespace Shop;\n\nclass Old\n{\n}")
   local editor = open("php", "sum.php")
-  check("PHP server", editor:wait([[local c = vim.lsp.get_clients({ bufnr = 0, name = "phpactor" })[1] return c ~= nil and c.initialized]], 60000))
+  check("PHP server", editor:wait([[local c = vim.lsp.get_clients({ bufnr = 0, name = vim.g.lazyvim_php_lsp })[1] return c ~= nil and c.initialized]], 60000))
   editor:lua([[require("ide.run").run_file()]])
   check("the program runs", editor:wait([[
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -517,7 +695,7 @@ function tests.php()
   if not (loaded.stdout or ""):lower():find("xdebug", 1, true) then
     check("skipped: Xdebug is not installed", true)
   else
-    editor:lua([[vim.cmd("silent write") vim.cmd.edit("sum.php") vim.api.nvim_win_set_cursor(0, { 7, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+    editor:lua([[vim.cmd("silent write") vim.cmd.edit("sum.php") vim.api.nvim_win_set_cursor(0, { 7, 0 }) require("dap").set_log_level("TRACE") require("dap").toggle_breakpoint() require("ide.run").debug()]])
     check("stops on the breakpoint", editor:wait(STOPPED:format(7), 30000))
     editor:keys("<F9>")
     check("F9 runs to the end", editor:wait([[return require("dap").session() == nil]], 15000))
@@ -528,7 +706,7 @@ end
 function tests.debug()
   write("python/program.py", "def add(a, b):\n    total = a + b\n    return total\n\n\nvalue = add(1, 2)\nprint(value)")
   local editor = open("python", "program.py")
-  editor:lua([[vim.api.nvim_win_set_cursor(0, { 2, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  editor:lua([[vim.api.nvim_win_set_cursor(0, { 2, 0 }) require("dap").set_log_level("TRACE") require("dap").toggle_breakpoint() require("ide.run").debug()]])
   local line = [[local session = require("dap").session() local frame = session and session.current_frame return frame and frame.line == %d]]
   check("stops on the breakpoint", editor:wait(line:format(2), 40000))
   editor:keys("<F8>")
@@ -568,6 +746,7 @@ for _, name in ipairs(order) do
     if not ok then
       check("runs to the end", false, message)
       if current then vim.fn.jobstop(current.job) end
+      if name == "panels" and current and current.dead then pcall(narrow) end
     end
   end
 end
