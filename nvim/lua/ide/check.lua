@@ -230,4 +230,15 @@ function M.provision()
   vim.cmd("qall!")
 end
 
+-- Su macOS, quando un download finisce subito, Mason trova già chiuso l'ingresso di curl e mostra l'errore ENOTCONN.
+-- Il download è riuscito: quell'errore si può ignorare, gli altri no.
+function M.tolerate_closed_pipe(pipes)
+  local shutdown = pipes.shutdown
+  pipes.shutdown = function(...)
+    local ok, result = pcall(shutdown, ...)
+    if ok then return result end
+    if not tostring(result):find("ENOTCONN", 1, true) then error(result, 0) end
+  end
+end
+
 return M

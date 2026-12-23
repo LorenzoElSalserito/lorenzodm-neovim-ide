@@ -22,6 +22,8 @@ return {
     "mason-org/mason.nvim",
     opts = function(_, opts)
       local check = require("ide.check")
+      local found, pipes = pcall(require, "mason-core.async.uv")
+      if found then check.tolerate_closed_pipe(pipes) end
       local tools = check.tools()
       opts.ensure_installed = vim.env.IDE_SETUP and {} or vim.tbl_filter(function(name)
         return check.runtime(tools[name] and tools[name].needs)

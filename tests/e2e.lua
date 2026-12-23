@@ -151,7 +151,9 @@ local function open(folder, file, state)
     GIT_CONFIG_GLOBAL = path("gitconfig"), GIT_CONFIG_NOSYSTEM = "1", NVIM = "", NVIM_APPNAME = "",
   }
   if not installed then env.XDG_CONFIG_HOME = here end
-  local cmd = { vim.v.progpath, "--headless", "--listen", address }
+  -- With --embed the editor starts as it does inside Neovide. Without it, on Windows, the programs of the editor
+  -- would write to this test and not to their terminal.
+  local cmd = { vim.v.progpath, "--embed", "--headless", "--listen", address }
   if file then cmd[#cmd + 1] = file end
   self.job = vim.fn.jobstart(cmd, { cwd = path(folder), env = env })
   self.pid, self.trace, current = vim.fn.jobpid(self.job), path("trace-" .. serial), self
@@ -365,6 +367,15 @@ function tests.panels()
     if name == "tests" and windows then editor:trace_everything() end
     editor:lua([[require("ide.tools").show(...)]], name)
     check(name .. " opens", editor:shows(filetype), editor:windows())
+    if name == "terminal" then
+      check("the terminal shows the output of a command", editor:wait([[
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+          if vim.bo[buf].filetype == "ide_terminal" then
+            if not _G.asked then _G.asked = vim.fn.chansend(vim.b[buf].terminal_job_id, "echo one-two\r") end
+            for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do if vim.trim(line) == "one-two" then return true end end
+          end
+        end]], 15000))
+    end
     editor:lua([[require("ide.tools").hide(...)]], name)
     sleep(250)
     check(name .. " closes", not vim.tbl_contains(editor:windows(), filetype), editor:windows())
@@ -538,16 +549,10 @@ function tests.run()
       if vim.bo[buf].buftype == "terminal" and table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find("Hello world", 1, true) then return true end
     end]], 20000), editor:windows())
   if windows and #failed > 0 and failed[#failed]:find("^run:") then
-    -- What the console sends, piece by piece, with and without the program that waits for the last text.
     show("Pieces received from the console", editor:lua([[
       local out = {}
-      for name, cmd in pairs({ plain = { "node", "hello.js" }, held = require("ide.windows").hold({ "node", "hello.js" }) }) do
-        local began = vim.uv.hrtime()
-        local function note(text) out[#out + 1] = ("%s %d ms %s"):format(name, (vim.uv.hrtime() - began) / 1e6, text) end
-        local job = vim.fn.jobstart(cmd, { pty = true, on_stdout = function(_, data) note(vim.inspect(table.concat(data, "\n"))) end, on_exit = function(_, code) note("exit " .. code) end })
-        vim.fn.jobwait({ job }, 5000)
-        vim.wait(500)
-      end
+      local job = vim.fn.jobstart({ "node", "hello.js" }, { pty = true, on_stdout = function(_, data) out[#out + 1] = vim.inspect(table.concat(data, "\n")) end, on_exit = function(_, code) out[#out + 1] = "exit " .. code end })
+      vim.fn.jobwait({ job }, 5000)
       return out]]))
   end
   editor:close()

@@ -321,32 +321,6 @@ suite("breakpoints on Windows", function()
   check("other requests stay the same", { native({ threadId = 1 }), native(nil) == nil }, { { threadId = 1 }, true })
 end)
 
-suite("programs on Windows", function()
-  local remedy = require("ide.windows")
-  local popen = remedy.popen(function() return "original" end)
-  local file = popen("echo first&& echo second")
-  check("io.popen reads the output", { file:read("*l"), vim.trim(file:read("*a")), io.type(file) }, { "first", "second", "file" })
-  file:close()
-  check("io.popen writes as before", popen("sort", "w"), "original")
-  local command = remedy.hold({ "node", "a b.js" })
-  check("a program is held by Neovim", { command[1], vim.fs.basename(command[4]), command[5], command[6] }, { vim.v.progpath, "hold.lua", "node", "a b.js" })
-  check("a line goes through the shell", vim.list_slice(remedy.hold("npm run dev"), 5, 5), { vim.o.shell })
-  local script = here .. "/nvim/lua/ide/hold.lua"
-  local shell = windows and { vim.env.COMSPEC, "/c" } or { "/bin/sh", "-c" }
-  local function held(line) return vim.system({ vim.v.progpath, "--clean", "-l", script, shell[1], shell[2], line }, { text = true }):wait(20000) end
-  local done = held("echo hello&& exit 3")
-  check("it keeps the output and the exit code", { vim.trim(done.stdout), done.code }, { "hello", 3 })
-  local missing = vim.system({ vim.v.progpath, "--clean", "-l", script, "no-such-program" }, { text = true }):wait(20000)
-  check("a missing program is reported", { missing.code, missing.stderr:find("no-such-program", 1, true) ~= nil }, { 127, true })
-  local started
-  local overseer = { builtin = { jobstart = function(cmd) started = cmd return 7 end } }
-  remedy.hold_tasks(overseer)
-  local result = overseer.builtin.jobstart({ shell[1], "x" }, { pty = true })
-  check("the Run panel holds its programs", { result, started[1], started[5] }, { 7, vim.v.progpath, shell[1] })
-  overseer.builtin.jobstart({ "no-such-program" }, { pty = true })
-  check("the error of a missing program stays the same", started, { "no-such-program" })
-end)
-
 suite("Java versions", function()
   local jdk = require("ide.tasks").jdk
   write("java/17.0.21/release", 'IMPLEMENTOR="Eclipse Adoptium"\nJAVA_VERSION="17.0.21"\n')
@@ -366,6 +340,14 @@ suite("installation", function()
     vim.env.IDE_SETUP = nil
     return opts
   end
+  local answer
+  local pipes = { shutdown = function(pipe) if answer then error(answer, 0) end return pipe end }
+  require("ide.check").tolerate_closed_pipe(pipes)
+  check("a pipe is closed as before", pipes.shutdown("pipe"), "pipe")
+  answer = "ENOTCONN"
+  check("a pipe already closed is not an error", { pcall(pipes.shutdown, "pipe") }, { true })
+  answer = "EPIPE"
+  check("other errors are still reported", { pcall(pipes.shutdown, "pipe") }, { false, "EPIPE" })
   local parsers, tools, debuggers = "nvim-treesitter/nvim-treesitter", "mason-org/mason.nvim", "jay-babu/mason-nvim-dap.nvim"
   check("no other parser download", options(parsers, "1").ensure_installed, {})
   check("the parsers to install are kept", options(parsers, "1").setup_parsers, { "one", "two" })
