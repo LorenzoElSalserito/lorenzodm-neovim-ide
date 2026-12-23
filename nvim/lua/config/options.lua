@@ -46,11 +46,9 @@ if vim.g.neovide then
   if state.get("maximized") then require("ide.window").maximize() end
 end
 
--- Database (vim-dadbod): ogni connessione compare solo se esiste. Le altre si aggiungono dal pannello Database con A.
-local dbfile = vim.fn.expand("~/progetti/dati/laboratorio.db"):gsub("\\", "/")
+-- Database (vim-dadbod): queste connessioni compaiono se la loro variabile esiste. Le altre si aggiungono dal pannello Database con A.
 local conns = {}
-if vim.uv.fs_stat(dbfile) then conns.Libri = "sqlite:" .. dbfile end
-if vim.env.STUDIO_PG_URL then conns.Postgres = vim.env.STUDIO_PG_URL end
-if vim.env.STUDIO_MY_URL then conns.Maria = vim.env.STUDIO_MY_URL end
+if vim.env.IDE_POSTGRES_URL then conns.Postgres = vim.env.IDE_POSTGRES_URL end
+if vim.env.IDE_MARIADB_URL then conns.Maria = vim.env.IDE_MARIADB_URL end
 vim.g.dbs = conns
 vim.g.db_ui_auto_execute_table_helpers = 0

@@ -330,6 +330,61 @@ suite("Java versions", function()
 end)
 
 -- During the installation only lua/ide/check.lua downloads: a second download at the same time leaves parsers unfinished.
+-- The packaged version (deb, rpm, exe, dmg): the program is in a folder of its own, the user only has the changes.
+suite("packaged version", function()
+  local function load(home)
+    vim.env.NEOVIM_IDE_HOME = home
+    package.loaded["ide.bundle"] = nil
+    return require("ide.bundle")
+  end
+  local app = root .. "/app"
+  write("app/config/init.lua", "")
+  write("app/config/lazyvim.json", '{ "extras": ["b", "a"], "version": 8 }')
+  write("app/site/parser/lua.so", "")
+  local config = root .. "/user"
+  local before = vim.env.XDG_CONFIG_HOME
+  vim.env.XDG_CONFIG_HOME = config
+  local own = vim.fs.normalize(vim.fn.stdpath("config"))
+
+  local script = load(nil)
+  check("the script installation is not a package", script.root == nil)
+  check("the script installation keeps its options", script.lazy({ performance = { rtp = {} } }), { performance = { rtp = {} } })
+  check("the script installation keeps its terminals", script.terminal(nil) == nil)
+  check("a folder without the program does not count", load(root .. "/nothing").root == nil)
+
+  local packed = load(app .. "/")
+  check("the package is found", packed.root, app)
+  check("the versions come from the package", packed.config(), app .. "/config")
+  local runtime = packed.runtime()
+  check("the package comes before the user", { runtime[1], runtime[2] }, { app .. "/config", own })
+  check("the parsers of the user come before those of the package", vim.fn.index(runtime, vim.fs.normalize(vim.fn.stdpath("data")) .. "/site") < vim.fn.index(runtime, app .. "/site"))
+  local options = packed.lazy({ spec = {}, performance = { rtp = {} } })
+  check("the plugins of the package are used as they are", { options.dev.path, options.dev.fallback, options.performance.rtp.reset }, { app .. "/plugins", true, false })
+  check("no changes of the user, no import", options.spec, {})
+  vim.fn.mkdir(own .. "/lua/personal", "p")
+  check("the plugins of the user are added", packed.lazy({ spec = {}, performance = { rtp = {} } }).spec, { { import = "personal" } })
+
+  local function languages() return vim.json.decode(table.concat(vim.fn.readfile(own .. "/lazyvim.json"), "\n")) end
+  packed.languages()
+  check("the languages of the package are there from the start", languages().extras, { "a", "b" })
+  vim.fn.writefile({ '{ "extras": ["c", "a"], "news": { "NEWS.md": "1" } }' }, own .. "/lazyvim.json")
+  packed.languages()
+  check("the languages of the user stay", { languages().extras, languages().news }, { { "a", "b", "c" }, { ["NEWS.md"] = "1" } })
+
+  local list = { python = true }
+  local parsers = { get_installed = function() return list end }
+  packed.count_parsers(parsers)
+  check("the parsers of the package count as installed", parsers.get_installed(true), { python = true, lua = true })
+  check("Neovim in a terminal is the one of the user", packed.terminal({ A = "1" }), { A = "1", NVIM_APPNAME = "", NEOVIM_IDE_HOME = "" })
+  package.loaded["ide.languages"] = nil
+  local command = require("ide.languages").command()
+  check("the languages are installed by the script of the package", command[#command], windows and "-Languages" or "--languages")
+
+  load(nil)
+  package.loaded["ide.languages"] = nil
+  vim.env.XDG_CONFIG_HOME = before
+end)
+
 suite("installation", function()
   local function options(name, setup)
     vim.env.IDE_SETUP = setup

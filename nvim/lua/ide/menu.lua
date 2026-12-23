@@ -224,6 +224,7 @@ M.menus = {
     { "Reload Java Project", "", src(function() require("ide.run").reload_java() end), when = function() return #vim.lsp.get_clients({ name = "jdtls" }) > 0 end },
     { "Choose .NET Solution…", "", src(function() vim.cmd("Roslyn target") end), when = available("Roslyn") },
     false,
+    { "Set Up Languages…", "", function() require("ide.languages").ask() end, when = function() return require("ide.bundle").root ~= nil end },
     { "Language Tools", "Space c m", cmd("Mason") },
     { "Language Packs", ":LazyExtras", cmd("LazyExtras") },
     { "Plugins", "Space l", cmd("Lazy") },

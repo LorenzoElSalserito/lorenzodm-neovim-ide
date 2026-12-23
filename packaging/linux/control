@@ -1,0 +1,19 @@
+Package: neovim-ide
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Lorenzo DM <LorenzoElSalserito@users.noreply.github.com>
+Installed-Size: @SIZE@
+Section: editors
+Priority: optional
+Homepage: @SOURCE@
+Depends: bash, coreutils, git, ripgrep, fd-find, fontconfig, libc6 (>= 2.35), libstdc++6, libgcc-s1, libfontconfig1, libfreetype6, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-egl1
+Recommends: xclip | wl-clipboard, wmctrl, zenity | kdialog, fzf, build-essential, cmake, curl, unzip, xz-utils, python3, python3-venv, sqlite3
+Suggests: gh, php-cli, php-xdebug, composer
+Description: @SUMMARY@
+ Neovim IDE is Neovim inside a graphical window with menus, a project tree,
+ panels, a debugger, Git and tests. The keys of Neovim and those of IntelliJ
+ work together.
+ .
+ The package contains Neovim, Neovide, the plugins and the configuration.
+ The tools of each language are downloaded at the first start, if you want.
+ A Neovim already installed on the computer is not touched.

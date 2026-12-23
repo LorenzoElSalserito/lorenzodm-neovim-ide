@@ -13,6 +13,7 @@ Usage: bash install.sh [options]
   (none)         everything
   --minimal      without .NET, Go, Java, Rust and PHP
   --config-only  configuration and launcher only
+  --languages    languages and command line tools only (used by the packages)
 END
 }
 
@@ -25,10 +26,12 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin"
 minimal=false
 config_only=false
+languages_only=false
 for option in "$@"; do
   case "$option" in
     --minimal) minimal=true ;;
     --config-only) config_only=true ;;
+    --languages) languages_only=true ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -46,7 +49,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Started with the single line: download the repository and go on from there.
-if [ ! -f "$here/nvim/tools-lock.json" ] || [ ! -f "$here/linux/neovim-ide" ]; then
+if ! $languages_only && { [ ! -f "$here/nvim/tools-lock.json" ] || [ ! -f "$here/linux/neovim-ide" ]; }; then
   source="$data/neovim-ide/source"
   step "Downloading $repository"
   curl -fsSL --retry 3 -o "$work/source.tar.gz" "$repository/archive/refs/heads/main.tar.gz"
@@ -222,6 +225,7 @@ macos_packages() {
     grep -qs 'brew shellenv' "$HOME/.zprofile" || printf '\neval "$(%s shellenv)"\n' "$(command -v brew)" >> "$HOME/.zprofile"
   fi
   for pair in nvim:neovim git:git gh:gh lazygit:lazygit rg:ripgrep fd:fd fzf:fzf node:node tree-sitter:tree-sitter-cli cmake:cmake ninja:ninja just:just; do
+    if $languages_only && [ "$pair" = nvim:neovim ]; then continue; fi
     have "${pair%%:*}" || wanted="$wanted ${pair##*:}"
   done
   if ! $minimal; then
@@ -229,13 +233,17 @@ macos_packages() {
   fi
   # shellcheck disable=SC2086
   if [ -n "$wanted" ]; then note "$wanted"; brew install $wanted || return 1; fi
+  if ! $languages_only; then macos_editor || return 1; fi
+  if ! $minimal && ! /usr/libexec/java_home -v 25 >/dev/null 2>&1; then
+    brew install --cask temurin@25 || problem "Java 25 was not installed: only Java projects need it"
+  fi
+}
+
+macos_editor() {
   neovim_ok || brew upgrade neovim || return 1
   have neovide || [ -d /Applications/Neovide.app ] || brew install --cask neovide-app || return 1
   if ! ls "$HOME"/Library/Fonts/JetBrainsMono*Nerd* /Library/Fonts/JetBrainsMono*Nerd* >/dev/null 2>&1; then
     brew install --cask font-jetbrains-mono-nerd-font || return 1
-  fi
-  if ! $minimal && ! /usr/libexec/java_home -v 25 >/dev/null 2>&1; then
-    brew install --cask temurin@25 || problem "Java 25 was not installed: only Java projects need it"
   fi
 }
 
@@ -321,15 +329,18 @@ check() { nvim --headless -c "lua require('ide.check').console()" 2>/dev/null; }
 # --- Run --------------------------------------------------------------------------------
 
 if ! $config_only; then
-  echo "Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools."
+  if $languages_only; then echo "Neovim IDE: this installs the missing languages and command line tools."
+  else echo "Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools."; fi
   echo "It needs an Internet connection and about 8 GB of free space. You can leave it alone until the end."
   case "$os" in
     Linux)
       step "System packages"; linux_packages || problem "some system packages were not installed"
-      step "Neovim and Neovide"
-      linux_neovim || problem "Neovim 0.12 or later was not installed"
-      linux_neovide || problem "Neovide was not installed"
-      step "Font"; linux_font || problem "JetBrainsMono Nerd Font was not installed"
+      if ! $languages_only; then
+        step "Neovim and Neovide"
+        linux_neovim || problem "Neovim 0.12 or later was not installed"
+        linux_neovide || problem "Neovide was not installed"
+        step "Font"; linux_font || problem "JetBrainsMono Nerd Font was not installed"
+      fi
       step "Tools"; linux_runtimes || problem "mise was not installed"
       ;;
     Darwin) step "Programs"; macos_packages || problem "Homebrew did not install some programs" ;;
@@ -340,9 +351,11 @@ if ! $config_only; then
   if have npm; then node_tools || problem "tree-sitter-cli, tsx or prettier were not installed"; else problem "Node.js was not installed"; fi
 fi
 
-step "Configuration and launcher"
-configuration
-if ! $config_only && have nvim; then
+if ! $languages_only; then
+  step "Configuration and launcher"
+  configuration
+fi
+if ! $config_only && ! $languages_only && have nvim; then
   # The configuration does not start its own downloads while this is set.
   export IDE_SETUP=1
   step "Plugins"
@@ -357,4 +370,5 @@ if [ -n "$problems" ]; then
   printf '\nFinished, with these things to fix:%s\n' "$problems"
   exit 1
 fi
+if $languages_only; then printf '\nDone. Close Neovim IDE and open it again.\n'; exit 0; fi
 printf '\nDone. Open "Neovim IDE" from the applications menu, or type: neovim-ide\n'

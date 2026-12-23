@@ -3,6 +3,7 @@
 -- Le versioni degli strumenti sono in tools-lock.json, le stesse su ogni computer, come lazy-lock.json per i plugin.
 local M = {}
 local windows, mac = vim.fn.has("win32") == 1, vim.fn.has("mac") == 1
+local bundle = require("ide.bundle")
 
 local function has(...)
   for _, name in ipairs({ ... }) do
@@ -25,7 +26,7 @@ end
 -- files sostituisce gli indirizzi del catalogo di Mason: serve quando quelli puntano a versioni provvisorie, che spariscono.
 -- systems cambia queste voci, e l'archivio da scaricare (asset), solo su un sistema: darwin_arm64, darwin_x64, linux_x64, win_x64...
 function M.tools(system)
-  local file = vim.fs.joinpath(vim.fn.stdpath("config"), "tools-lock.json")
+  local file = vim.fs.joinpath(bundle.config(), "tools-lock.json")
   local tools = vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
   local machine = vim.uv.os_uname().machine:lower()
   system = system or (windows and "win" or mac and "darwin" or "linux") .. ((machine == "arm64" or machine == "aarch64") and "_arm64" or "_x64")
@@ -55,6 +56,8 @@ local function font()
     local key = [[\Software\Microsoft\Windows NT\CurrentVersion\Fonts]]
     return (output({ "reg", "query", "HKCU" .. key }) .. output({ "reg", "query", "HKLM" .. key })):find("JetBrainsMono", 1, true) ~= nil
   elseif mac then
+    -- La versione in pacchetto porta il font dentro l'applicazione.
+    if bundle.root and #vim.fn.glob(bundle.root .. "/fonts/*.ttf", true, true) > 0 then return true end
     return #vim.fn.glob("~/Library/Fonts/JetBrainsMono*Nerd*", true, true) + #vim.fn.glob("/Library/Fonts/JetBrainsMono*Nerd*", true, true) > 0
   end
   return output({ "fc-list", ":", "family" }):find("JetBrainsMono Nerd Font", 1, true) ~= nil
@@ -71,24 +74,42 @@ local function absent_parsers(wanted)
     return not vim.uv.fs_stat(vim.fs.joinpath(folder, language .. ".so")) and #vim.api.nvim_get_runtime_file("parser/" .. language .. ".*", false) == 0
   end, wanted)
 end
+-- Parser da scaricare. Neovim ne ha già alcuni, come lua e markdown, ma i colori sono scritti per queste versioni più nuove.
+local function parsers_to_install(wanted)
+  local folders = { vim.fs.joinpath(vim.fn.stdpath("data"), "site", "parser") }
+  if bundle.root then folders[2] = vim.fs.joinpath(bundle.root, "site", "parser") end
+  return vim.tbl_filter(function(language)
+    return not vim.iter(folders):any(function(folder) return vim.uv.fs_stat(vim.fs.joinpath(folder, language .. ".so")) ~= nil end)
+  end, wanted)
+end
 local function package_dir(name) return vim.fs.joinpath(vim.fn.stdpath("data"), "mason", "packages", name) end
+
+-- Strumenti utilizzabili su questo computer che non sono ancora stati scaricati.
+function M.missing()
+  local names = M.usable()
+  return vim.tbl_filter(function(name) return not vim.uv.fs_stat(package_dir(name)) end, names), #names
+end
 
 -- Un elemento { livello, testo, rimedio } per ogni controllo. Livelli: ok, warn, error.
 function M.results()
   local list = {}
   local function need(ok, text, fix, level) list[#list + 1] = { ok and "ok" or level or "error", text, not ok and fix or nil } end
-  local again = "Run the installer again"
+  -- Il pacchetto contiene l'editor. I programmi dei linguaggi si aggiungono dopo: se mancano non è un errore.
+  local again, optional = "Run the installer again", nil
+  if bundle.root then again, optional = "Open Tools, Set Up Languages", "warn" end
 
   need(vim.fn.has("nvim-0.12") == 1, "Neovim " .. tostring(vim.version()), "Version 0.12 or later is required")
+  need(has("rg"), "ripgrep", "Not found. " .. again)
+  need(has("fd", "fdfind"), "fd", "Not found. " .. again)
   for _, item in ipairs({
-    { "Git", "git" }, { "GitHub CLI", "gh" }, { "ripgrep", "rg" }, { "fd", "fd", "fdfind" }, { "fzf", "fzf" }, { "LazyGit", "lazygit" },
+    { "Git", "git" }, { "GitHub CLI", "gh" }, { "fzf", "fzf" }, { "LazyGit", "lazygit" },
     { "Node.js", "node" }, { "Python", "python3", "python" }, { "tree-sitter", "tree-sitter" }, { "C compiler", "cc", "gcc", "clang", "cl", "zig" },
     { "CMake", "cmake" }, { "just", "just" }, { "SQLite", "sqlite3" }, { "tsx", "tsx" }, { "prettier", "prettier" },
   }) do
-    need(has(unpack(item, 2)), item[1], "Not found. " .. again)
+    need(has(unpack(item, 2)), item[1], "Not found. " .. again, optional)
   end
-  need(has("neovide") or vim.fn.isdirectory("/Applications/Neovide.app") == 1, "Neovide", "Not found. " .. again)
-  need(font(), "JetBrainsMono Nerd Font", "The icons need this font. " .. again)
+  need(bundle.root ~= nil or has("neovide") or vim.fn.isdirectory("/Applications/Neovide.app") == 1, "Neovide", "Not found. " .. again)
+  need(font(), "JetBrainsMono Nerd Font", "The icons need this font. " .. (bundle.root and "It is in the package: install it again" or again))
   if not windows and not mac then
     need(has("xclip", "xsel", "wl-copy"), "Clipboard", "Install xclip or wl-clipboard")
     need(vim.env.XDG_SESSION_TYPE == "wayland" or has("wmctrl"), "wmctrl", "Needed to open the window maximized", "warn")
@@ -115,9 +136,9 @@ function M.results()
   need(dotnet.modern(), ".NET SDK" .. (major > 0 and " " .. major or ""), major > 0 and "C# and F# need version 10 or later" or "Install it only if you use this language", "warn")
   if has("cargo") then need(output({ "rust-analyzer", "--version" }) ~= "", "rust-analyzer", "Run: rustup component add rust-analyzer", "warn") end
 
-  local names = M.usable()
-  absent = vim.tbl_filter(function(name) return not vim.uv.fs_stat(package_dir(name)) end, names)
-  need(#absent == 0, ("Language tools: %d of %d"):format(#names - #absent, #names), "Missing: " .. table.concat(absent, ", ") .. ". Open Tools, Language Tools")
+  local names
+  absent, names = M.missing()
+  need(#absent == 0, ("Language tools: %d of %d"):format(names - #absent, names), "Missing: " .. table.concat(absent, ", ") .. ". Open Tools, " .. (bundle.root and "Set Up Languages" or "Language Tools"), optional)
   return list
 end
 
@@ -166,16 +187,16 @@ local function install_parsers(wanted)
     reasons[(self.ctx or ""):gsub("^install/", "")] = vim.trim(text)
     return text
   end
-  local absent, general = wanted, nil
+  local absent, general = parsers_to_install(wanted), nil
   for attempt = 1, 3 do
+    if #absent == 0 then break end
     if attempt > 1 then
       say(("   Trying again: %s"):format(table.concat(absent, ", ")))
       vim.wait(2000)
     end
     local ok, err = pcall(function() require("nvim-treesitter").install(absent, { summary = false, force = attempt > 1 }):wait(900000) end)
     general = not ok and tostring(err) or nil
-    absent = absent_parsers(wanted)
-    if #absent == 0 then break end
+    absent = parsers_to_install(wanted)
   end
   logger.error = original
   for _, language in ipairs(absent) do
@@ -184,47 +205,66 @@ local function install_parsers(wanted)
   return absent
 end
 
+-- Scarica gli strumenti dei linguaggi che mancano o hanno un'altra versione, nelle versioni provate.
+-- report(fatti, totale, nome, versione, motivo) a ogni strumento, done(mancanti) alla fine.
+function M.download(report, done)
+  require("lazy").load({ plugins = { "mason.nvim" } })
+  local registry = require("mason-registry")
+  local function begin()
+    local names, tools = M.usable()
+    local pending, failed = {}, {}
+    for _, name in ipairs(names) do
+      local found, package = pcall(registry.get_package, name)
+      if not found then failed[#failed + 1] = name
+      elseif not package:is_installed() or package:get_installed_version() ~= tools[name].version then pending[#pending + 1] = { name, package } end
+    end
+    report(0, #pending)
+    -- Quattro alla volta: di più satura la rete e la memoria dei computer piccoli.
+    local running, index, finished = 0, 0, 0
+    local function next_one()
+      if finished == #pending then return done(failed) end
+      while running < 4 and index < #pending do
+        index = index + 1
+        running = running + 1
+        local name, package = unpack(pending[index])
+        install(package, tools[name], function(success, latest, reason)
+          running, finished = running - 1, finished + 1
+          if not success then failed[#failed + 1] = name end
+          local why = type(reason) == "string" and vim.trim(reason:gsub("%s+", " ")):sub(1, 300) or reason ~= nil and vim.inspect(reason):gsub("%s+", " "):sub(1, 300) or "unknown reason"
+          report(finished, #pending, name, latest and "latest version" or tools[name].version, not success and why or nil)
+          next_one()
+        end)
+      end
+    end
+    next_one()
+  end
+  registry.refresh(vim.schedule_wrap(begin))
+end
+
+-- Compila i parser. Esce con 1 se ne manca qualcuno. Lo usa la costruzione dei pacchetti.
+--   IDE_SETUP=1 nvim --headless -c "lua require('ide.check').build_parsers()"
+function M.build_parsers()
+  require("lazy").load({ plugins = { "nvim-treesitter" } })
+  local wanted = parsers()
+  say(("   Syntax parsers: %d"):format(#wanted))
+  vim.cmd(#install_parsers(wanted) == 0 and "qall!" or "cquit 1")
+end
+
 -- Scarica parser e strumenti dei linguaggi. Esce con 1 se qualcosa non si scarica.
 --   IDE_SETUP=1 nvim --headless -c "lua require('ide.check').provision()"
 -- IDE_SETUP evita che LazyVim avvii per conto suo gli stessi scaricamenti (lua/plugins/setup.lua).
 function M.provision()
-  require("lazy").load({ plugins = { "nvim-treesitter", "mason.nvim" } })
+  require("lazy").load({ plugins = { "nvim-treesitter" } })
   local wanted = parsers()
   say(("   Syntax parsers: %d"):format(#wanted))
-  local absent = install_parsers(wanted)
-
-  local registry, ready = require("mason-registry"), false
-  registry.refresh(function() ready = true end)
-  vim.wait(120000, function() return ready end, 100)
-  local names, tools = M.usable()
-  local pending, failed = {}, {}
-  for _, name in ipairs(names) do
-    local found, package = pcall(registry.get_package, name)
-    if not found then failed[#failed + 1] = name
-    elseif not package:is_installed() or package:get_installed_version() ~= tools[name].version then pending[#pending + 1] = { name, package } end
-  end
-  say(("   Language tools: %d to download"):format(#pending))
-
-  -- Quattro alla volta: di più satura la rete e la memoria dei computer piccoli.
-  local running, index, done = 0, 0, 0
-  local function next_one()
-    while running < 4 and index < #pending do
-      index = index + 1
-      running = running + 1
-      local name, package = unpack(pending[index])
-      install(package, tools[name], function(success, latest, reason)
-        running, done = running - 1, done + 1
-        if not success then failed[#failed + 1] = name end
-        local why = "FAILED: " .. (type(reason) == "string" and vim.trim(reason:gsub("%s+", " ")):sub(1, 300) or reason ~= nil and vim.inspect(reason):gsub("%s+", " "):sub(1, 300) or "unknown reason")
-        say(("   %d/%d %s %s"):format(done, #pending, name, not success and why or latest and "latest version" or tools[name].version))
-        next_one()
-      end)
-    end
-  end
-  next_one()
-  vim.wait(2400000, function() return done == #pending end, 200)
-  if #failed > 0 or #absent > 0 or done < #pending then
-    say("   Not installed: " .. table.concat(vim.list_extend(failed, absent), ", "))
+  local absent, failed = install_parsers(wanted), nil
+  M.download(function(finished, total, name, version, why)
+    if not name then return say(("   Language tools: %d to download"):format(total)) end
+    say(("   %d/%d %s %s"):format(finished, total, name, why and "FAILED: " .. why or version))
+  end, function(list) failed = list end)
+  vim.wait(2400000, function() return failed ~= nil end, 200)
+  if not failed or #failed > 0 or #absent > 0 then
+    say("   Not installed: " .. table.concat(vim.list_extend(failed or { "the download did not end" }, absent), ", "))
     vim.cmd("cquit 1")
   end
   vim.cmd("qall!")

@@ -180,6 +180,7 @@ function M.setup()
 
   project.setup()
   require("ide.git").setup()
+  require("ide.languages").setup()
   if project.gui() then vim.defer_fn(function() require("ide.github").check() end, 1500) end
   sync()
 end

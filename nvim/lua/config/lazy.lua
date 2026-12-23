@@ -1,4 +1,5 @@
-local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
+local bundle = require("ide.bundle")
+local lazypath = bundle.root and bundle.plugins() .. "/lazy.nvim" or vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
 if not (vim.uv or vim.loop).fs_stat(lazypath) then
   local lazyrepo = "https://github.com/folke/lazy.nvim.git"
   local out = vim.fn.system({ "git", "clone", "--filter=blob:none", "--branch=stable", lazyrepo, lazypath })
@@ -12,9 +13,9 @@ if not (vim.uv or vim.loop).fs_stat(lazypath) then
     os.exit(1)
   end
 end
-vim.opt.rtp:prepend(lazypath)
+if not bundle.root then vim.opt.rtp:prepend(lazypath) end
 
-require("lazy").setup({
+require("lazy").setup(bundle.lazy({
   spec = {
     -- add LazyVim and import its plugins
     { "LazyVim/LazyVim", import = "lazyvim.plugins" },
@@ -49,4 +50,4 @@ require("lazy").setup({
       },
     },
   },
-})
+}))

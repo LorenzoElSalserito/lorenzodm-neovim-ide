@@ -2,14 +2,18 @@
 -- They work the same way on Linux, macOS and Windows. Run them after the installer: they use its plugins and tools.
 --   nvim -l tests/e2e.lua               the configuration in this folder
 --   nvim -l tests/e2e.lua --installed   the configuration installed on this computer
+--   nvim -l tests/e2e.lua --app FOLDER  the program folder of a package (deb, rpm, exe, dmg)
 --   nvim -l tests/e2e.lua menu git      only these groups
 -- The editor is hidden and uses temporary settings and projects: yours are not touched.
 local here = vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(vim.uv.fs_realpath(arg[0]))))
 local windows = vim.fn.has("win32") == 1
-local installed, only = false, {}
-for _, value in ipairs(arg) do
-  if value == "--installed" then installed = true else only[value] = true end
+local installed, app, only = false, nil, {}
+for index, value in ipairs(arg) do
+  if value == "--app" then app = vim.fs.normalize(vim.uv.fs_realpath(arg[index + 1]))
+  elseif value == "--installed" then installed = true
+  elseif arg[index - 1] ~= "--app" then only[value] = true end
 end
+local appname = app and "neovim-ide-app" or "nvim"
 
 local root = vim.fs.normalize(vim.fn.tempname())
 vim.fn.mkdir(root, "p")
@@ -144,16 +148,23 @@ end
 local function open(folder, file, state)
   serial = serial + 1
   local self = setmetatable({ state = state or path("state-" .. serial) }, Editor)
-  vim.fn.mkdir(vim.fs.joinpath(self.state, windows and "nvim-data" or "nvim"), "p")
+  local memory = vim.fs.joinpath(self.state, windows and appname .. "-data" or appname)
+  vim.fn.mkdir(memory, "p")
   local address = windows and ([[\\.\pipe\neovim-ide-test-%d-%d]]):format(vim.fn.getpid(), serial) or path("socket-" .. serial)
   local env = {
     XDG_STATE_HOME = self.state, XDG_CACHE_HOME = vim.fs.joinpath(self.state, "cache"), IDE_GUI = "1", IDE_PROJECTS = path("projects"), GH_CONFIG_DIR = path("gh"),
     GIT_CONFIG_GLOBAL = path("gitconfig"), GIT_CONFIG_NOSYSTEM = "1", NVIM = "", NVIM_APPNAME = "",
   }
-  if not installed then env.XDG_CONFIG_HOME = here end
+  if app then
+    -- The question about the languages has its own test in tests/package.lua.
+    if not vim.uv.fs_stat(memory .. "/ide.json") then vim.fn.writefile({ '{ "languages": "later" }' }, memory .. "/ide.json") end
+    write("config/neovim-ide-app/init.lua", 'dofile(vim.env.NEOVIM_IDE_HOME .. "/config/init.lua")')
+    env.NVIM_APPNAME, env.NEOVIM_IDE_HOME, env.XDG_CONFIG_HOME = appname, app, path("config")
+    env.PATH = vim.env.PATH .. (windows and ";" or ":") .. app .. "/bin" .. (windows and ";" or ":") .. app .. "/nvim/bin"
+  elseif not installed then env.XDG_CONFIG_HOME = here end
   -- With --embed the editor starts as it does inside Neovide. Without it, on Windows, the programs of the editor
   -- would write to this test and not to their terminal.
-  local cmd = { vim.v.progpath, "--embed", "--headless", "--listen", address }
+  local cmd = { app and app .. "/nvim/bin/nvim" .. (windows and ".exe" or "") or vim.v.progpath, "--embed", "--headless", "--listen", address }
   if file then cmd[#cmd + 1] = file end
   self.job = vim.fn.jobstart(cmd, { cwd = path(folder), env = env })
   self.pid, self.trace, current = vim.fn.jobpid(self.job), path("trace-" .. serial), self
@@ -329,7 +340,7 @@ write("app/conflict.txt", "before\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> 
 write("app/keys.txt", "one\ntwo\nthree")
 write("projects/.keep", "")
 
-local tests, order = {}, { "start", "menu", "panels", "helpers", "keys", "settings", "markdown", "file", "conflict", "git", "run", "debug", "language", "java", "dotnet", "spring", "php", "session" }
+local tests, order = {}, { "start", "menu", "panels", "helpers", "keys", "settings", "markdown", "file", "conflict", "git", "run", "c", "debug", "language", "java", "dotnet", "spring", "php", "session" }
 
 function tests.start()
   local editor = open("app", "hello.js")
@@ -555,6 +566,21 @@ function tests.run()
       vim.fn.jobwait({ job }, 5000)
       return out]]))
   end
+  editor:close()
+end
+
+-- One C file, without a project: the editor compiles it, runs it and stops it on a line.
+function tests.c()
+  write("c/main.c", '#include <stdio.h>\n\nint main(void) {\n  int total = 40 + 2;\n  printf("Total %d\\n", total);\n  return 0;\n}\n')
+  local editor = open("c", "main.c")
+  editor:lua([[require("ide.run").run_file()]])
+  check("a C file is compiled and runs", editor:wait([[
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.bo[buf].buftype == "terminal" and table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"):find("Total 42", 1, true) then return true end
+    end]], 30000), editor:windows())
+  editor:lua([[vim.cmd("buffer main.c") vim.api.nvim_win_set_cursor(0, { 5, 0 }) require("dap").toggle_breakpoint() require("ide.run").debug()]])
+  check("the debugger stops in a C file", editor:wait([[local session = require("dap").session() local frame = session and session.current_frame return frame ~= nil and frame.line == 5]], 40000), editor:windows())
+  editor:lua([[require("dap").terminate()]])
   editor:close()
 end
 

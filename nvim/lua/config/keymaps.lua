@@ -8,7 +8,7 @@ require("ide.keys").setup()
 -- Avvio e debug: il codice è in lua/ide/run.lua
 local function run(name) return function() require("ide.run")[name]() end end
 
-for name, action in pairs({ StudioRun = "run", StudioTask = "command", StudioDebug = "debug", StudioStop = "stop" }) do
+for name, action in pairs({ IdeRun = "run", IdeTask = "command", IdeDebug = "debug", IdeStop = "stop" }) do
   vim.api.nvim_create_user_command(name, run(action), { force = true })
 end
 

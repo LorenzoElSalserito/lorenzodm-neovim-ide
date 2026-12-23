@@ -130,10 +130,10 @@ function M.run_file()
   elseif ft == "c" or ft == "cpp" then
     local compiler, standard = ft == "c" and "gcc" or "g++", ft == "c" and "-std=c17" or "-std=c++20"
     if win32 then
-      local script = compiler .. " " .. standard .. ' -g -O0 "$env:STUDIO_FILE" -o studio-debug.exe; if ($LASTEXITCODE -eq 0) { .\\studio-debug.exe }'
-      return launch({ "powershell.exe", "-NoProfile", "-Command", script }, dir, name, { STUDIO_FILE = path })
+      local script = compiler .. " " .. standard .. ' -g -O0 "$env:IDE_FILE" -o ide-debug.exe; if ($LASTEXITCODE -eq 0) { .\\ide-debug.exe }'
+      return launch({ "powershell.exe", "-NoProfile", "-Command", script }, dir, name, { IDE_FILE = path })
     end
-    return launch({ "sh", "-c", '"$1" "$2" -g -O0 "$3" -o "$4" && "./$4"', "studio", compiler, standard, path, "studio-debug" }, dir, name)
+    return launch({ "sh", "-c", '"$1" "$2" -g -O0 "$3" -o "$4" && "./$4"', "ide", compiler, standard, path, "ide-debug" }, dir, name)
   elseif simple[ft] then
     return launch(simple[ft], dir, name, ft == "python" and env or nil)
   end
@@ -323,7 +323,7 @@ M.provider = {
 -- C e C++: compila il file aperto con le informazioni di debug, poi lo avvia nel debugger.
 local function debug_native(ft)
   local path = vim.api.nvim_buf_get_name(0)
-  local dir, program = vim.fs.dirname(path), win32 and "studio-debug.exe" or "studio-debug"
+  local dir, program = vim.fs.dirname(path), win32 and "ide-debug.exe" or "ide-debug"
   local cmd = { ft == "c" and "gcc" or "g++", ft == "c" and "-std=c17" or "-std=c++20", "-g", "-O0", path, "-o", program }
   local ok, err = pcall(vim.system, cmd, { cwd = dir, text = true }, vim.schedule_wrap(function(result)
     if result.code ~= 0 then return vim.notify(vim.trim(result.stderr or "Build failed"), vim.log.levels.ERROR, { title = "Build Failed" }) end

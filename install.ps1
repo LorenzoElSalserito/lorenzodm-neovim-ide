@@ -6,7 +6,8 @@
 # With a single line:    irm https://raw.githubusercontent.com/LorenzoElSalserito/lorenzodm-neovim-ide/main/install.ps1 | iex
 #   -Minimal      without .NET, Go, Java, Rust and PHP
 #   -ConfigOnly   configuration and shortcut only
-param([switch]$Minimal, [switch]$ConfigOnly)
+#   -Languages    languages and command line tools only (used by the package)
+param([switch]$Minimal, [switch]$ConfigOnly, [switch]$Languages)
 $ErrorActionPreference = 'Stop'
 
 # Started with the single line: download the repository and go on from there.
@@ -74,6 +75,7 @@ function Install-Programs {
     if (-not $Minimal) {
         $programs += @(@('dotnet', 'dotnet-sdk'), @('go', 'go'), @('java', 'java/temurin25-jdk'), @('mvn', 'maven'), @('cargo', 'rustup'), @('php', 'php'), @('composer', 'composer'))
     }
+    if ($Languages) { $programs = $programs | Where-Object { $_[0] -notin 'nvim', 'neovide' } }
     # Scoop needs Git to add the other buckets.
     if (-not (Test-Tool git)) { Invoke-Scoop install git }
     foreach ($bucket in 'extras', 'nerd-fonts', 'java') { Invoke-Scoop bucket add $bucket }
@@ -85,7 +87,7 @@ function Install-Programs {
         try { Invoke-Scoop install $program[1] } catch { Write-Host "   $_" }
         if (-not (Test-Tool $program[0])) { Add-Problem "$($program[1]) was not installed" }
     }
-    if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) {
+    if (-not $Languages -and -not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) {
         try { Invoke-Scoop install nerd-fonts/JetBrainsMono-NF } catch { Write-Host "   $_" }
         if (-not (Test-Path "$HOME\scoop\apps\JetBrainsMono-NF")) { Add-Problem 'JetBrainsMono Nerd Font was not installed' }
     }
@@ -131,16 +133,19 @@ function Install-Configuration {
 }
 
 if (-not $ConfigOnly) {
-    Write-Host 'Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools.'
+    if ($Languages) { Write-Host 'Neovim IDE: this installs the missing languages and command line tools.' }
+    else { Write-Host 'Neovim IDE: this installs the missing programs, the font, the languages, the configuration, the plugins and the language tools.' }
     Write-Host 'It needs an Internet connection and about 8 GB of free space. You can leave it alone until the end.'
     Write-Step 'Scoop'
     Install-Scoop
     Write-Step 'Programs'
     Install-Programs
 }
-Write-Step 'Configuration and shortcut'
-Install-Configuration
-if (-not $ConfigOnly -and (Test-Tool nvim)) {
+if (-not $Languages) {
+    Write-Step 'Configuration and shortcut'
+    Install-Configuration
+}
+if (-not $ConfigOnly -and -not $Languages -and (Test-Tool nvim)) {
     # The configuration does not start its own downloads while this is set.
     $env:IDE_SETUP = '1'
     Write-Step 'Plugins'
@@ -163,4 +168,5 @@ if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host " - $_" }
     exit 1
 }
+if ($Languages) { Write-Host "`nDone. Close Neovim IDE and open it again."; exit 0 }
 Write-Host "`nDone. Open `"Neovim IDE`" from the Start menu."
