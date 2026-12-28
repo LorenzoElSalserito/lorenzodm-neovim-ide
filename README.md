@@ -99,6 +99,8 @@ These options change what it does. They work when you start it from the files:
 
 Open **Neovim IDE** from the applications menu, the Start menu or the Applications folder in your home. On Linux you can also type `neovim-ide`, followed by a folder or a file.
 
+On macOS you can also open a file from the Finder: right click, **Open With > Neovim IDE**. To always use it for that kind of file, choose **Get Info**, pick it under **Open with** and press **Change All…**. The project is the Git folder of the file.
+
 ### 3. Try it
 
 The folder [`esempio/spese`](esempio/spese) has a small Python project (in Italian) with a program, a web server, tests and HTTP requests.

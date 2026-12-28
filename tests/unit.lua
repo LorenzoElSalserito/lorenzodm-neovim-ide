@@ -428,6 +428,17 @@ suite("text", function()
   check("a long word stays whole", wrap("abcdefghij k", 4), { "abcdefghij", "k" })
 end)
 
+suite("project", function()
+  local root_of = require("ide.project").root_of
+  vim.fn.mkdir(root .. "/owner/.git", "p")
+  check("a file belongs to its Git folder", root_of(write("owner/src/deep dir/main.py", "")), root .. "/owner")
+  check("without Git, to its own folder", root_of(write("alone/notes.txt", "")), root .. "/alone")
+  local start_root = require("ide.project").start_root
+  check("the folder of the terminal stays", start_root(root .. "/alone/notes.txt", root), root)
+  check("not when the file is somewhere else", start_root(root .. "/owner/src/deep dir/main.py", root .. "/alone"), root .. "/owner")
+  check("the home folder is not a project", start_root(root .. "/owner/src/deep dir/main.py", "~"), root .. "/owner")
+end)
+
 suite("settings", function()
   local state = require("ide.state")
   local file = vim.fs.joinpath(vim.fn.stdpath("state"), "ide.json")

@@ -7,6 +7,17 @@ function M.home() return vim.fs.normalize(vim.env.IDE_PROJECTS or "~/progetti") 
 function M.name() return vim.fs.basename(vim.fn.getcwd()) end
 
 local function clean(path) return (vim.fs.normalize(vim.fn.fnamemodify(path, ":p")):gsub("(.)/$", "%1")) end
+-- Progetto di un file: la radice Git, altrimenti la sua cartella. È la regola di linux/neovim-ide.
+function M.root_of(file)
+  file = clean(file)
+  return clean(vim.fs.root(file, ".git") or vim.fs.dirname(file))
+end
+-- All'avvio vale la cartella corrente, se contiene il file. Dal Finder si parte sempre dalla home, che non è un progetto.
+function M.start_root(file, cwd)
+  cwd = clean(cwd)
+  if cwd ~= clean("~") and vim.fs.relpath(cwd, clean(file)) then return cwd end
+  return M.root_of(file)
+end
 local function alive(pid) return pid and pid ~= vim.fn.getpid() and vim.uv.kill(pid, 0) == 0 end
 
 -- Progetto da riaprire all'avvio. Se è già aperto in un'altra finestra si parte dalla schermata iniziale.
@@ -97,6 +108,19 @@ function M.title()
   return M.name() .. (vim.bo.buftype == "" and name ~= "" and " – " .. name or "")
 end
 
+-- Aperto con un file dal gestore dei file: non tocca la sessione del progetto.
+-- Su macOS il Finder passa il file a Neovide, non al launcher: la cartella giusta si sceglie qui.
+local function adopt(root)
+  require("persistence").stop()
+  M.current = root
+  vim.cmd.cd(vim.fn.fnameescape(M.current))
+  local editor = vim.api.nvim_get_current_win()
+  vim.schedule(function()
+    require("ide.tools").show("project")
+    vim.defer_fn(function() if vim.api.nvim_win_is_valid(editor) then vim.api.nvim_set_current_win(editor) end end, 150)
+  end)
+end
+
 function M.setup()
   local group = vim.api.nvim_create_augroup("ide_project", { clear = true })
   vim.o.title = true
@@ -108,18 +132,18 @@ function M.setup()
   end })
   vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = remember })
   if not M.gui() then return end
+  -- Un file aperto dalla schermata iniziale, per esempio con un doppio clic nel Finder.
+  vim.api.nvim_create_autocmd("BufReadPost", { group = group, callback = function(event)
+    if M.current then return end
+    vim.schedule(function()
+      if M.current or vim.api.nvim_get_current_buf() ~= event.buf or vim.bo[event.buf].buftype ~= "" then return end
+      local file = vim.api.nvim_buf_get_name(event.buf)
+      if vim.fn.filereadable(file) == 1 then adopt(M.root_of(file)) end
+    end)
+  end })
   local pending = M.pending()
   if pending then return M.open(pending) end
-  if vim.fn.argc(-1) > 0 and vim.fn.isdirectory(vim.fn.argv(0)) == 0 then
-    -- Aperto con un file dal gestore dei file: non tocca la sessione del progetto.
-    require("persistence").stop()
-    M.current = clean(vim.fn.getcwd())
-    local editor = vim.api.nvim_get_current_win()
-    vim.schedule(function()
-      require("ide.tools").show("project")
-      vim.defer_fn(function() if vim.api.nvim_win_is_valid(editor) then vim.api.nvim_set_current_win(editor) end end, 150)
-    end)
-  end
+  if vim.fn.argc(-1) > 0 and vim.fn.isdirectory(vim.fn.argv(0)) == 0 then adopt(M.start_root(vim.fn.argv(0), vim.fn.getcwd())) end
 end
 
 return M

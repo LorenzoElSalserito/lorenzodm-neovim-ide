@@ -355,6 +355,8 @@ configuration() {
     cp "$here/macos/Info.plist" "$app/Info.plist"
     cp "$here/macos/neovim-ide.icns" "$app/Resources/neovim-ide.icns"
     install -m 755 "$here/linux/neovim-ide" "$app/MacOS/neovim-ide"
+    # Tells the Finder which files the app opens.
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${app%/Contents}" || true
     # Neovide can also be opened from the Dock, without the launcher: ask for a large window here.
     if [ ! -e "$neovide_config" ]; then
       mkdir -p "$(dirname "$neovide_config")"

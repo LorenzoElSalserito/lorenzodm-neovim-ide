@@ -329,7 +329,7 @@ write("app/conflict.txt", "before\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> 
 write("app/keys.txt", "one\ntwo\nthree")
 write("projects/.keep", "")
 
-local tests, order = {}, { "start", "menu", "panels", "helpers", "keys", "settings", "markdown", "file", "conflict", "git", "run", "c", "debug", "language", "java", "dotnet", "spring", "php", "session" }
+local tests, order = {}, { "start", "home", "menu", "panels", "helpers", "keys", "settings", "markdown", "file", "conflict", "git", "run", "c", "debug", "language", "java", "dotnet", "spring", "php", "session" }
 
 function tests.start()
   local editor = open("app", "hello.js")
@@ -340,6 +340,21 @@ function tests.start()
   check("icon stripe", editor:shows("ide_stripe"), editor:windows())
   check("no news window after an update", editor:lua([[return LazyVim.config.news.lazyvim or LazyVim.config.news.neovim]]) == false)
   check("colours in the code", editor:wait([[return vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] ~= nil]]))
+  editor:close()
+end
+
+-- A file that arrives on the start screen, as the Finder does on macOS: its Git folder becomes the project.
+function tests.home()
+  write("finder/src/one.txt", "one")
+  vim.fn.mkdir(path("finder", ".git"), "p")
+  local editor = open("projects")
+  check("starts without a project", editor:lua([[return require("ide.project").current == nil]]))
+  editor:lua([[vim.cmd.edit(vim.fn.fnameescape(...))]], path("finder", "src", "one.txt"))
+  check("the Git folder becomes the project", editor:wait([[return require("ide.project").current ~= nil and vim.fs.basename(vim.fn.getcwd()) == "finder"]]), editor:lua([[return vim.fn.getcwd()]]))
+  check("Project panel", editor:shows("snacks_layout_box"), editor:windows())
+  editor:lua([[vim.cmd.edit(vim.fn.fnameescape(...))]], path("app", "keys.txt"))
+  sleep(500)
+  check("another file does not change the project", editor:lua([[return vim.fs.basename(vim.fn.getcwd())]]) == "finder")
   editor:close()
 end
 
